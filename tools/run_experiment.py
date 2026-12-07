@@ -24,9 +24,10 @@ from typing import Any, Callable, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.models import FactorizationMachine
+from src.data import BASE_FEATURE_NAMES, encode_splits, validate_feature_selection
+from src.models import build_model, list_models
 from src.training import ResolvedTrainingConfig, fit_pointwise
-from src.training.bpr import PairCoverage, fit_bpr_epoch
+from src.training.bpr import PairCoverage, build_same_user_pair_index, fit_bpr_epoch
 from src.training.checkpoint import save_checkpoint
 from tools.common import (
     OFFICIAL_LOG_FILES,
@@ -325,6 +326,7 @@ def _settings(
     config: dict[str, Any], *, seed: int | None = None,
     max_batches: int | None = None,
     synthetic_smoke: bool = False,
+    spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _reject_legacy_runner_fields(config)
     model, training, objective = (
@@ -336,7 +338,9 @@ def _settings(
         raise ValidationError("training must be an object using canonical fields")
     if not isinstance(objective, dict):
         raise ValidationError("objective must be an object")
-    unknown_model = set(model).difference({"name", "embedding_dim", "learning_rate", "l2"})
+    unknown_model = set(model).difference(
+        {"name", "embedding_dim", "hidden_dim", "learning_rate", "l2", "optimizer_mode"}
+    )
     unknown_training = set(training).difference(
         {"seed", "batch_size", "epochs", "patience", "max_batches"}
     )
@@ -344,8 +348,55 @@ def _settings(
         raise ValidationError(f"unknown model fields: {sorted(unknown_model)}")
     if unknown_training:
         raise ValidationError(f"unknown training fields: {sorted(unknown_training)}")
-    if model.get("name") != "factorization_machine":
-        raise ValidationError("model.name must be factorization_machine")
+    model_name = str(model.get("name", ""))
+    supported_models = set(list_models())
+    if model_name not in supported_models:
+        raise ValidationError(
+            f"unsupported model.name {model_name!r}; registered models: {sorted(supported_models)}"
+        )
+    if (
+        spec is not None
+        and model_name != "factorization_machine"
+        and spec.get("scope", {}).get("model_family_change_allowed") is not True
+    ):
+        raise ValidationError(
+            "model family change is not allowed by experiment spec scope"
+        )
+    optimizer_mode = str(
+        model.get("optimizer_mode", "sparse" if model_name == "neural_fm" else "dense")
+    )
+    if optimizer_mode not in {"dense", "sparse"}:
+        raise ValidationError(
+            f"model.optimizer_mode must be 'dense' or 'sparse', got {optimizer_mode!r}"
+        )
+    hidden_dim = int(model.get("hidden_dim", 16))
+    if hidden_dim < 1:
+        raise ValidationError("hidden_dim must be positive")
+
+    features_cfg = config.get("features")
+    feature_names: tuple[str, ...] | None = None
+    if features_cfg is not None:
+        if not isinstance(features_cfg, dict):
+            raise ValidationError("features must be an object when provided")
+        unknown_features = set(features_cfg).difference({"enabled"})
+        if unknown_features:
+            raise ValidationError(f"unknown features fields: {sorted(unknown_features)}")
+        enabled = features_cfg.get("enabled")
+        if not isinstance(enabled, list):
+            raise ValidationError("features.enabled must be a list of registered feature names")
+        try:
+            feature_names = validate_feature_selection(enabled)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if (
+            spec is not None
+            and feature_names != BASE_FEATURE_NAMES
+            and spec.get("scope", {}).get("new_features_allowed") is not True
+        ):
+            raise ValidationError(
+                "new features are not allowed by experiment spec scope"
+            )
+
     objective_name = objective.get("name")
     if objective_name not in SUPPORTED_OBJECTIVES:
         raise ValidationError(f"unsupported objective: {objective_name!r}")
@@ -379,10 +430,13 @@ def _settings(
         effective_max_batches = configured_max_batches
 
     settings = {
-        "model_name": "factorization_machine",
+        "model_name": model_name,
         "embedding_dim": int(model.get("embedding_dim", 16)),
+        "hidden_dim": hidden_dim,
         "learning_rate": float(model.get("learning_rate", 0.001)),
         "l2": float(model.get("l2", 1e-6)),
+        "optimizer_mode": optimizer_mode,
+        "feature_names": feature_names,
         "seed": effective_seed,
         "batch_size": int(training.get("batch_size", 8192)),
         "epochs": int(training.get("epochs", 40)),
@@ -477,13 +531,16 @@ def _load_approved_inputs(
     )
 
 
-def _build_model(settings: dict[str, Any], feature_dim: int) -> FactorizationMachine:
-    return FactorizationMachine(
+def _build_model(settings: dict[str, Any], feature_dim: int) -> Any:
+    return build_model(
+        settings["model_name"],
         feature_dim=feature_dim,
         embedding_dim=settings["embedding_dim"],
+        hidden_dim=settings["hidden_dim"],
         learning_rate=settings["learning_rate"],
         l2=settings["l2"],
         seed=settings["seed"],
+        optimizer_mode=settings["optimizer_mode"],
     )
 
 
@@ -532,7 +589,7 @@ def _train_pointwise(
 
 
 def _train_bpr(
-    model: FactorizationMachine, X_train: Any, y_train: Any,
+    model: Any, X_train: Any, y_train: Any,
     users_train: Sequence[str], X_valid: Any,
     validation_metrics: Callable[[Any], dict[str, Any]],
     training: ResolvedTrainingConfig, negatives_per_positive: int, deadline: float,
@@ -541,11 +598,13 @@ def _train_bpr(
     bad_epochs = batches_seen = 0
     history: list[dict[str, Any]] = []
     last_coverage: PairCoverage | None = None
+    pair_index = build_same_user_pair_index(users_train, y_train)
     for epoch in range(training.epochs):
         _check_deadline(deadline)
         loss, coverage = fit_bpr_epoch(
             model, X_train, y_train, users_train, training,
             negatives_per_positive=negatives_per_positive, epoch=epoch,
+            pair_index=pair_index,
         )
         last_coverage = coverage
         batches = math.ceil(coverage.pairs / training.batch_size)
@@ -592,7 +651,8 @@ def _execute_bound_snapshot(
     preflight = inspect_data(data_dir, "experiment", {"spec": spec, "config": config})
     _assert_data_snapshot(data_dir, data_snapshot, "during preflight inspection")
     settings = _settings(
-        config, seed=seed, max_batches=max_batches, synthetic_smoke=synthetic_smoke
+        config, seed=seed, max_batches=max_batches, synthetic_smoke=synthetic_smoke,
+        spec=spec,
     )
     try:
         starter_data = importlib.import_module("starter.data")
@@ -605,7 +665,10 @@ def _execute_bound_snapshot(
         raise ValidationError("starter.data.load must return train and valid splits")
     if splits.get("test"):
         raise ValidationError("development data unexpectedly produced non-empty held-out rows")
-    encoded, feature_dim = starter_data.encode(splits)
+    if settings["feature_names"] is None:
+        encoded, feature_dim = starter_data.encode(splits)
+    else:
+        encoded, feature_dim = encode_splits(splits, feature_names=settings["feature_names"])
     X_train, y_train, users_train = encoded["train"]
     X_valid, y_valid, users_valid = encoded["valid"]
     ensure_aligned_lengths(X_train, y_train, users_train, splits["train"])

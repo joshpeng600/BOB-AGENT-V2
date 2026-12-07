@@ -1,4 +1,4 @@
-"""Feature metadata and guardrails.  Add a registry entry before adding a feature."""
+"""Feature metadata and guardrails. Add a registry entry before adding a feature."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,13 +24,34 @@ class FeatureSpec:
             raise ValueError(f"{self.name}: invalid time availability")
 
 
-FEATURE_REGISTRY = (
+BASE_FEATURE_NAMES: tuple[str, ...] = (
+    "user_id",
+    "video_id",
+    "author_id",
+    "tab",
+    "dur_bucket",
+)
+
+FEATURE_REGISTRY: tuple[FeatureSpec, ...] = (
+    # Five canonical starter fields
     FeatureSpec("user_id", ("user_id",), "train", "impression", "categorical", 1, "UNK", True),
     FeatureSpec("video_id", ("video_id",), "train", "impression", "categorical", 1, "UNK"),
     FeatureSpec("author_id", ("video_id", "author_id"), "train", "impression", "categorical", 1, "UNK"),
     FeatureSpec("tab", ("tab",), "train", "impression", "categorical", 1, "UNK"),
     FeatureSpec("dur_bucket", ("duration_ms",), "train", "impression", "categorical", 1, "UNK"),
+    # Time-safe train-fitted derived features (strictly fit on train only)
+    FeatureSpec("user_activity_bucket", ("user_id",), "train", "strictly_before_impression", "categorical", 1, "UNK", True),
+    FeatureSpec("video_popularity_bucket", ("video_id",), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("author_popularity_bucket", ("video_id", "author_id"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("video_long_view_rate_bucket", ("video_id", "long_view"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("author_long_view_rate_bucket", ("author_id", "long_view"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("user_tab_cross", ("user_id", "tab"), "train", "impression", "categorical", 1, "UNK"),
+    FeatureSpec("author_tab_cross", ("author_id", "tab"), "train", "impression", "categorical", 1, "UNK"),
 )
+
+FEATURE_SPEC_BY_NAME: dict[str, FeatureSpec] = {
+    spec.name: spec for spec in FEATURE_REGISTRY
+}
 
 
 def validate_registry(registry: tuple[FeatureSpec, ...] = FEATURE_REGISTRY) -> None:
@@ -40,3 +61,19 @@ def validate_registry(registry: tuple[FeatureSpec, ...] = FEATURE_REGISTRY) -> N
         if feature.name in names:
             raise ValueError(f"duplicate feature: {feature.name}")
         names.add(feature.name)
+
+
+def validate_feature_selection(feature_names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    if not feature_names:
+        raise ValueError("feature selection must contain at least one feature")
+    selected: list[str] = []
+    seen: set[str] = set()
+    for name in feature_names:
+        if not isinstance(name, str) or name not in FEATURE_SPEC_BY_NAME:
+            raise ValueError(f"unregistered feature: {name!r}")
+        if name in seen:
+            raise ValueError(f"duplicate feature in selection: {name!r}")
+        FEATURE_SPEC_BY_NAME[name].validate()
+        seen.add(name)
+        selected.append(name)
+    return tuple(selected)

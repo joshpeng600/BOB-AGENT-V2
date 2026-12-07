@@ -3,7 +3,11 @@ import unittest
 import numpy as np
 
 from src.models.fm import FactorizationMachine
-from src.training.bpr import fit_bpr_epoch, sample_same_user_pairs
+from src.training.bpr import (
+    build_same_user_pair_index,
+    fit_bpr_epoch,
+    sample_same_user_pairs,
+)
 from src.training.config import ResolvedTrainingConfig
 
 
@@ -44,6 +48,21 @@ class BprTests(unittest.TestCase):
             fit_bpr_epoch(model, features, labels, users, config, epoch=epoch)
         after = float(model.predict_scores(features)[0] - model.predict_scores(features)[1])
         self.assertGreater(after, before)
+
+    def test_cached_pair_index_matches_uncached_sampling_across_epochs(self):
+        users = ["u1", "u1", "u1", "u2", "u2", "u3", "u3", "u3", "u3"]
+        labels = np.asarray([1, 0, 0, 1, 1, 1, 1, 0, 0], dtype=np.float32)
+        pair_index = build_same_user_pair_index(users, labels)
+        self.assertEqual(pair_index.total_users, 3)
+        self.assertEqual(pair_index.eligible_users, 2)
+        for epoch in range(3):
+            uncached = sample_same_user_pairs(users, labels, negatives_per_positive=2, seed=10 + epoch)
+            cached = sample_same_user_pairs(
+                users, labels, negatives_per_positive=2, seed=10 + epoch, pair_index=pair_index
+            )
+            np.testing.assert_array_equal(uncached[0], cached[0])
+            np.testing.assert_array_equal(uncached[1], cached[1])
+            self.assertEqual(uncached[2], cached[2])
 
 
 if __name__ == "__main__":

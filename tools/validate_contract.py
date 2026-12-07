@@ -35,6 +35,8 @@ REQUIRED_COMPLETED_ARTIFACTS = {
     "runner_metrics.json",
 }
 SUPPORTED_OBJECTIVES = {"pointwise_binary_cross_entropy", "same_user_bpr"}
+GOVERNANCE_TIERS = {"standard", "config_only"}
+CONFIG_ONLY_CHANGE_TYPES = {"hyperparameter_only", "config_only"}
 
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "experiment_spec": (
@@ -192,6 +194,28 @@ def _validate_experiment_spec(document: dict[str, Any]) -> None:
         raise ValidationError("experiment_spec author_role must be A")
     if document["status"] not in {"PROPOSED", "APPROVED_FOR_IMPLEMENTATION"}:
         raise ValidationError("unsupported experiment status")
+    governance_tier = document.get("governance_tier", "standard")
+    if governance_tier not in GOVERNANCE_TIERS:
+        raise ValidationError(
+            f"unsupported governance_tier: {governance_tier!r} (expected one of {sorted(GOVERNANCE_TIERS)})"
+        )
+    scope = _require_object(document["scope"], "scope")
+    if governance_tier == "config_only":
+        if document.get("change_type") not in CONFIG_ONLY_CHANGE_TYPES:
+            raise ValidationError(
+                "config_only governance_tier requires change_type in "
+                f"{sorted(CONFIG_ONLY_CHANGE_TYPES)}"
+            )
+        for flag in (
+            "new_features_allowed",
+            "model_family_change_allowed",
+            "official_evaluator_change_allowed",
+            "model_or_training_source_change_allowed",
+        ):
+            if scope.get(flag) is not False:
+                raise ValidationError(
+                    f"config_only governance_tier requires scope.{flag} to be false"
+                )
     if not isinstance(document["hypothesis"], str) or not document["hypothesis"].strip():
         raise ValidationError("hypothesis must be non-empty")
     task = _require_object(document["task"], "task")

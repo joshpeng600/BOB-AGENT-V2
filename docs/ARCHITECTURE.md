@@ -36,10 +36,14 @@ stateDiagram-v2
     Memory --> [*]
 ```
 
-The repository records the current state in `coordination/current_state.json`, the
-active/completed experiment in `coordination/current_experiment.json`, and append-only
-decisions in `coordination/experiment_history.jsonl`. The agent-cycle coordinator
-reads these files and dispatches only the legal `next_receiver`.
+The repository records the current state in `coordination/current_state.json` (kept compact, with historical per-iteration snapshots archived under `coordination/iterations/<experiment_id>/state_archive.json`), the active/completed experiment in `coordination/current_experiment.json`, and append-only decisions in `coordination/experiment_history.jsonl`. The agent-cycle coordinator reads these files and dispatches only the legal `next_receiver`.
+
+## Tiered governance
+
+To avoid unnecessary PR overhead on pure hyperparameter sweeps without weakening safety:
+
+- **`standard` tier (7 steps: `A -> C/D -> A -> B -> E -> A`)**: required whenever source code, features, models, or training loops change.
+- **`config_only` fast-track (4 steps: `A -> B -> E -> A`)**: permitted only for `hyperparameter_only` / `config_only` specs where all source/feature/model/evaluator change flags are explicitly `false`. A may commit the candidate JSON directly under `configs/candidates/<name>.json`; PR gates fail closed if any role edits `src/` or `starter/`. Independent B execution, SHA-256 artifact handoff, independent E evaluation, protected `starter/` hashes, and `test_access=false` remain strictly enforced.
 
 ## Experiment contract
 

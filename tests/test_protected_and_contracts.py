@@ -237,6 +237,27 @@ class ProtectedAndContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "valid-only"):
             validate_contract("run-manifest", manifest)
 
+    def test_experiment_spec_config_only_tier_validation(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = json.loads((repo_root / "experiments" / "exp_002.json").read_text(encoding="utf-8"))
+        spec["governance_tier"] = "config_only"
+        validate_contract("experiment-spec", spec)
+
+        bad_tier = deepcopy(spec)
+        bad_tier["governance_tier"] = "fast_and_loose"
+        with self.assertRaisesRegex(ValidationError, "governance_tier"):
+            validate_contract("experiment-spec", bad_tier)
+
+        bad_change = deepcopy(spec)
+        bad_change["change_type"] = "model_only"
+        with self.assertRaisesRegex(ValidationError, "change_type"):
+            validate_contract("experiment-spec", bad_change)
+
+        bad_scope = deepcopy(spec)
+        bad_scope["scope"]["model_or_training_source_change_allowed"] = True
+        with self.assertRaisesRegex(ValidationError, "model_or_training_source_change_allowed"):
+            validate_contract("experiment-spec", bad_scope)
+
 
 if __name__ == "__main__":
     unittest.main()

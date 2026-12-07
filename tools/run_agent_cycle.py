@@ -27,6 +27,14 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 ROLES = ("A", "B", "C", "D", "E")
+GOVERNANCE_TIERS = ("standard", "config_only")
+CONFIG_ONLY_ALLOWED_CHANGE_TYPES = {"hyperparameter_only", "config_only"}
+CONFIG_ONLY_FORBIDDEN_PREFIXES = (
+    "starter/",
+    "src/data/",
+    "src/models/",
+    "src/training/",
+)
 REQUIRED_CHECKS = {
     "protected-files / verify-protected-files",
     "unit-tests / tests",
@@ -73,6 +81,7 @@ class CampaignAuthorization:
     max_role_steps: int
     automatic_public_valid: bool
     authorization_hash: str
+    allowed_governance_tiers: tuple[str, ...] = GOVERNANCE_TIERS
 
 
 @dataclass(frozen=True)
@@ -461,6 +470,123 @@ def determine_receivers(
     )
 
 
+def validate_governance_tier(value: Any) -> str:
+    if value is None:
+        return "standard"
+    tier = str(value).strip()
+    if tier not in GOVERNANCE_TIERS:
+        raise CycleError(
+            f"unsupported governance_tier: {tier!r} (expected one of {', '.join(GOVERNANCE_TIERS)})"
+        )
+    return tier
+
+
+def validate_config_only_spec(spec: Mapping[str, Any]) -> None:
+    """Fail-closed eligibility check for the config_only fast-track tier."""
+
+    tier = validate_governance_tier(spec.get("governance_tier"))
+    if tier != "config_only":
+        raise CycleError("experiment_spec governance_tier must be 'config_only'")
+    if spec.get("change_type") not in CONFIG_ONLY_ALLOWED_CHANGE_TYPES:
+        raise CycleError(
+            "config_only governance_tier requires change_type in "
+            + ", ".join(sorted(CONFIG_ONLY_ALLOWED_CHANGE_TYPES))
+        )
+    scope = spec.get("scope")
+    if not isinstance(scope, Mapping):
+        raise CycleError("config_only governance_tier requires an experiment scope object")
+    for flag in (
+        "new_features_allowed",
+        "model_family_change_allowed",
+        "official_evaluator_change_allowed",
+        "model_or_training_source_change_allowed",
+    ):
+        if scope.get(flag) is not False:
+            raise CycleError(
+                f"config_only governance_tier requires scope.{flag}=false"
+            )
+    task = spec.get("task")
+    if not isinstance(task, Mapping):
+        raise CycleError("config_only governance_tier requires a task object")
+    if task.get("evaluation_split") != "valid" or task.get("test_access_allowed") is not False:
+        raise CycleError("config_only governance_tier must remain valid-only with test_access_allowed=false")
+
+
+def resolve_governance_tier(
+    target: str,
+    current_experiment: Mapping[str, Any],
+    current_state: Mapping[str, Any],
+    repo: Path | None = None,
+) -> str:
+    """Resolve the active governance tier; defaults safely to standard."""
+
+    active = str(
+        current_experiment.get("experiment_id")
+        or current_state.get("active_experiment_id")
+        or ""
+    )
+    if target != active and is_terminal_state(current_experiment):
+        return "standard"
+
+    explicit = current_experiment.get("governance_tier")
+    if explicit is None:
+        explicit = current_state.get("governance_tier")
+
+    spec: Mapping[str, Any] | None = None
+    if repo is not None:
+        spec_ref = (
+            current_experiment.get("repository_experiment_spec")
+            or current_state.get("experiment_spec_path")
+            or current_experiment.get("experiment_spec")
+        )
+        if isinstance(spec_ref, str) and spec_ref:
+            spec_path = repo / spec_ref
+            if spec_path.is_file():
+                candidate_spec = load_json(spec_path)
+                if candidate_spec.get("experiment_id") == target:
+                    spec = candidate_spec
+
+    if explicit is None and spec is not None:
+        explicit = spec.get("governance_tier")
+    tier = validate_governance_tier(explicit)
+    if tier == "config_only" and spec is not None:
+        validate_config_only_spec(spec)
+    return tier
+
+
+def effective_pr_governance_tier(
+    repo_tier: str,
+    *,
+    role: str,
+    worktree: Path | None,
+    experiment_id: str,
+) -> str:
+    """Determine the PR's governance tier without weakening ownership boundaries."""
+
+    tier = validate_governance_tier(repo_tier)
+    if tier == "config_only":
+        return "config_only"
+    if role != "A" or worktree is None or not worktree.is_dir():
+        return "standard"
+    current_exp_path = worktree / "coordination" / "current_experiment.json"
+    spec_path = worktree / "experiments" / f"{experiment_id}.json"
+    if not (current_exp_path.is_file() and spec_path.is_file()):
+        return "standard"
+    proposed_exp = load_json(current_exp_path)
+    if (
+        proposed_exp.get("experiment_id") != experiment_id
+        or proposed_exp.get("governance_tier") != "config_only"
+    ):
+        return "standard"
+    proposed_spec = load_json(spec_path)
+    if proposed_spec.get("experiment_id") != experiment_id:
+        raise CycleError(
+            f"proposed spec {spec_path.name} does not match target experiment {experiment_id}"
+        )
+    validate_config_only_spec(proposed_spec)
+    return "config_only"
+
+
 def real_valid_gate_status(current_state: Mapping[str, Any]) -> str:
     stage_gates = current_state.get("stage_gates", {})
     if not isinstance(stage_gates, Mapping):
@@ -543,6 +669,21 @@ def validate_campaign_authorization(
         if requested_role_steps > max_role_steps:
             raise CycleError("requested role steps exceed A-recorded campaign maximum")
 
+    raw_tiers = raw.get("allowed_governance_tiers")
+    if raw_tiers is None:
+        allowed_tiers = GOVERNANCE_TIERS
+    else:
+        if not isinstance(raw_tiers, list) or not raw_tiers:
+            raise CycleError(
+                "campaign authorization allowed_governance_tiers must be a non-empty list"
+            )
+        normalized_tiers: list[str] = []
+        for item in raw_tiers:
+            tier = validate_governance_tier(item)
+            if tier not in normalized_tiers:
+                normalized_tiers.append(tier)
+        allowed_tiers = tuple(normalized_tiers)
+
     canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"))
     return CampaignAuthorization(
         experiment_ids=experiment_ids,
@@ -550,6 +691,7 @@ def validate_campaign_authorization(
         max_role_steps=max_role_steps,
         automatic_public_valid=True,
         authorization_hash=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        allowed_governance_tiers=allowed_tiers,
     )
 
 
@@ -609,7 +751,10 @@ def build_role_prompt(
     integration_context: str | None = None,
     private_runtime_context: str | None = None,
     python_executable: str | None = None,
+    governance_tier: str = "standard",
+    allowed_governance_tiers: Sequence[str] = GOVERNANCE_TIERS,
 ) -> str:
+    tier = validate_governance_tier(governance_tier)
     formal_run_allowed = (
         role == "B"
         and real_valid_gate_is_allowed(gate_status)
@@ -647,8 +792,23 @@ def build_role_prompt(
             "\nBounded campaign authority:\n"
             "The repository owner already authorized this exact bounded campaign. "
             "Do not request repeated per-experiment operator approval. A must still "
-            "verify every recorded C/D/B/E prerequisite before opening or consuming "
+            "verify every recorded prerequisite before opening or consuming "
             "REAL_VALID_RUN_ALLOWED, and must stop on any governance stop condition.\n"
+        )
+        if "config_only" in allowed_governance_tiers:
+            local_context += (
+                "Tiered governance fast-track: for strictly hyperparameter/config-only "
+                "experiments with zero code, data, or feature changes, A may set "
+                "governance_tier='config_only', author the single-variable JSON config "
+                "directly under configs/candidates/<name>.json, and route A -> B -> E -> A "
+                "without C/D PR roundtrips. B execution and E evaluation remain strictly independent.\n"
+            )
+    if tier == "config_only":
+        local_context += (
+            "\nActive governance tier: config_only (fast-track A -> B -> E -> A)\n"
+            "Source code edits under src/ and starter/ are strictly forbidden in this tier. "
+            "Independent B valid-only execution, immutable artifact hashing, and independent E "
+            "evaluation remain mandatory.\n"
         )
     if data_context:
         local_context += (
@@ -937,6 +1097,8 @@ def dispatch_role(
     integration_context: str | None = None,
     private_runtime_context: str | None = None,
     private_artifact_root: Path | None = None,
+    governance_tier: str = "standard",
+    allowed_governance_tiers: Sequence[str] = GOVERNANCE_TIERS,
 ) -> dict[str, Any]:
     worktree = prepare_role_worktree(
         repo, role=role, experiment_id=experiment_id, worktree_root=worktree_root
@@ -976,6 +1138,8 @@ def dispatch_role(
         integration_context=integration_context,
         private_runtime_context=private_runtime_context,
         python_executable=str(Path(sys.executable).absolute()),
+        governance_tier=governance_tier,
+        allowed_governance_tiers=allowed_governance_tiers,
     )
     result = run_command(
         command,
@@ -1306,6 +1470,7 @@ def render_status_markdown(report: Mapping[str, Any]) -> str:
         f"- Generated: `{report['generated_at_utc']}`",
         f"- Current repository experiment: `{report['repository_experiment_id']}`",
         f"- Current champion: `{report['champion_experiment_id']}`",
+        f"- Governance tier: `{report.get('governance_tier', 'standard')}`",
         f"- Next receiver(s): `{', '.join(report['next_receivers']) or 'none'}`",
         f"- REAL_VALID gate: `{report['real_valid_gate_status']}`",
         f"- Test access: `{str(report['test_access']).lower()}`",
@@ -1345,6 +1510,7 @@ def generate_reports(
     current_state: Mapping[str, Any],
 ) -> dict[str, Any]:
     receivers = determine_receivers(target, current_experiment, current_state)
+    tier = resolve_governance_tier(target, current_experiment, current_state, repo=repo)
     comparison = experiment_comparison(
         parse_history(repo / "coordination" / "experiment_history.jsonl")
     )
@@ -1354,6 +1520,7 @@ def generate_reports(
         "target_experiment_id": target,
         "repository_experiment_id": current_experiment.get("experiment_id"),
         "repository_status": current_experiment.get("status"),
+        "governance_tier": tier,
         "champion_experiment_id": current_experiment.get(
             "retained_champion_experiment_id",
             current_experiment.get("experiment_id"),
@@ -1373,11 +1540,13 @@ def generate_reports(
         {
             "experiment_id": target,
             "current_status": current_experiment.get("status"),
+            "governance_tier": tier,
             "champion_experiment_id": report["champion_experiment_id"],
             "next_receivers": receivers,
             "completed_experiments": len(comparison),
             "capabilities": [
                 "state_driven_role_dispatch",
+                "tiered_config_only_fast_track",
                 "Codex_session_resume",
                 "PR_and_CI_gate_monitoring",
                 "hashed_manual_artifact_handoff",
@@ -1389,12 +1558,25 @@ def generate_reports(
     return report
 
 
-def role_owns_path(role: str, path: str) -> bool:
+def role_owns_path(
+    role: str,
+    path: str,
+    *,
+    governance_tier: str = "standard",
+) -> bool:
     """Conservative auto-merge allowlist derived from AGENTS.md ownership."""
 
+    tier = validate_governance_tier(governance_tier)
     if path.startswith(f"coordination/inbox/{role}/"):
         return True
     if role == "A":
+        if (
+            tier == "config_only"
+            and path.startswith("configs/candidates/")
+            and path.endswith(".json")
+            and "/" not in path[len("configs/candidates/") :]
+        ):
+            return True
         return (
             path == "AGENTS.md"
             or path == "README.md"
@@ -1444,7 +1626,9 @@ def assess_pr(
     *,
     expected_head_sha: str | None = None,
     expected_role: str | None = None,
+    governance_tier: str = "standard",
 ) -> tuple[bool, list[str]]:
+    tier = validate_governance_tier(governance_tier)
     reasons: list[str] = []
     if pr.get("state") != "OPEN":
         reasons.append(f"PR state is {pr.get('state')}, not OPEN")
@@ -1465,9 +1649,22 @@ def assess_pr(
     )
     if unsafe:
         reasons.append("protected paths require human review: " + ", ".join(unsafe))
+    if tier == "config_only":
+        forbidden_code = sorted(
+            path
+            for path in files
+            if path.startswith(CONFIG_ONLY_FORBIDDEN_PREFIXES)
+        )
+        if forbidden_code:
+            reasons.append(
+                "config_only tier forbids source/data code changes: "
+                + ", ".join(forbidden_code)
+            )
     if expected_role is not None:
         ownership_conflicts = sorted(
-            path for path in files if not role_owns_path(expected_role, path)
+            path
+            for path in files
+            if not role_owns_path(expected_role, path, governance_tier=tier)
         )
         if ownership_conflicts:
             reasons.append(
@@ -1527,7 +1724,9 @@ def watch_pr(
     auto_merge: bool,
     expected_head_sha: str | None = None,
     expected_role: str | None = None,
+    governance_tier: str = "standard",
 ) -> dict[str, Any]:
+    tier = validate_governance_tier(governance_tier)
     deadline = time.monotonic() + timeout_seconds
     while True:
         pr = load_pr(repo, pr_number)
@@ -1535,6 +1734,7 @@ def watch_pr(
             pr,
             expected_head_sha=expected_head_sha,
             expected_role=expected_role,
+            governance_tier=tier,
         )
         if ready:
             if auto_merge:
@@ -1561,6 +1761,7 @@ def watch_pr(
             return {"ready": True, "reasons": [], "pr": pr}
         terminal_block = any(
             reason.startswith("protected paths require human review")
+            or reason.startswith("config_only tier forbids")
             or reason.startswith("role ")
             or reason.startswith("PR state is")
             or reason == "PR mergeable is CONFLICTING"
@@ -1849,6 +2050,23 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
             raise CycleError("repository state has no legal next receiver")
         role = receivers[0]
         queued_after_role = receivers[1:]
+        repo_tier = report["governance_tier"]
+        if (
+            target == active_id
+            and repo_tier not in authorization.allowed_governance_tiers
+        ):
+            _record_campaign_stop(
+                runtime,
+                campaign_state,
+                reason="GOVERNANCE_TIER_NOT_AUTHORIZED",
+                detail=(
+                    f"experiment {target} governance_tier={repo_tier!r} is outside "
+                    f"authorized tiers {list(authorization.allowed_governance_tiers)}"
+                ),
+            )
+            raise CycleError(
+                f"experiment governance tier {repo_tier!r} is not authorized by campaign"
+            )
         gate_status = report["real_valid_gate_status"]
         campaign_public_valid = real_valid_gate_is_allowed(gate_status)
         data_context = (
@@ -1898,6 +2116,8 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
             integration_context=integration_context,
             private_runtime_context=private_runtime_context,
             private_artifact_root=runtime_config.artifact_root,
+            governance_tier=repo_tier,
+            allowed_governance_tiers=authorization.allowed_governance_tiers,
         )
         role_worktree = Path(result["role_worktree"])
         produced_head = require_clean_worktree(role_worktree)
@@ -1936,6 +2156,25 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
                 detail=f"completed role {role} did not return a reviewable PR",
             )
             raise CycleError("completed campaign role did not return a PR URL")
+        pr_tier = effective_pr_governance_tier(
+            repo_tier,
+            role=role,
+            worktree=role_worktree,
+            experiment_id=target,
+        )
+        if pr_tier not in authorization.allowed_governance_tiers:
+            _record_campaign_stop(
+                runtime,
+                campaign_state,
+                reason="GOVERNANCE_TIER_NOT_AUTHORIZED",
+                detail=(
+                    f"role {role} PR for {target} uses governance_tier={pr_tier!r}, "
+                    f"outside authorized tiers {list(authorization.allowed_governance_tiers)}"
+                ),
+            )
+            raise CycleError(
+                f"PR governance tier {pr_tier!r} is not authorized by campaign"
+            )
         pr_result = watch_pr(
             repo,
             pr_number=pr_number,
@@ -1944,6 +2183,7 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
             auto_merge=True,
             expected_head_sha=str(result["commit_sha"]),
             expected_role=role,
+            governance_tier=pr_tier,
         )
         if not pr_result["ready"]:
             detail = "; ".join(pr_result["reasons"])
@@ -2173,6 +2413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_real_valid=args.allow_real_valid,
             worktree_root=args.worktree_root,
             resume_session=args.resume_session,
+            governance_tier=report["governance_tier"],
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         role_worktree = Path(result["role_worktree"])
@@ -2190,6 +2431,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"MANUAL_TRANSFER_MANIFEST={manifest}")
         pr_number = parse_pr_number(result.get("pr_url"))
         if args.wait_pr and pr_number:
+            pr_tier = effective_pr_governance_tier(
+                report["governance_tier"],
+                role=role,
+                worktree=role_worktree,
+                experiment_id=target,
+            )
             pr_result = watch_pr(
                 repo,
                 pr_number=pr_number,
@@ -2198,6 +2445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 auto_merge=args.auto_merge,
                 expected_head_sha=str(result["commit_sha"]),
                 expected_role=role,
+                governance_tier=pr_tier,
             )
             print(json.dumps(pr_result, indent=2, ensure_ascii=False))
             return 0 if pr_result["ready"] else 2

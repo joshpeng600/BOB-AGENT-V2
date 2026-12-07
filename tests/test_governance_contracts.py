@@ -7,6 +7,7 @@ from scripts.check_repository_contracts import (
     contract_field_violations,
     contract_sha_format_violations,
     experiment_violations,
+    governance_tier_violations,
     provenance_violations,
 )
 
@@ -100,6 +101,54 @@ class GovernanceContractTests(unittest.TestCase):
         )
         for path in paths:
             self.assertIn(f"{path}: eol: lf", result.stdout)
+
+    def test_policy_defines_standard_and_config_only_tiers(self):
+        policy = json.loads((ROOT / "governance" / "policy.json").read_text(encoding="utf-8"))
+        tiers = policy["governance_tiers"]
+        self.assertIn("standard", tiers)
+        self.assertIn("config_only", tiers)
+        self.assertFalse(tiers["standard"]["allow_a_candidate_config"])
+        self.assertTrue(tiers["config_only"]["allow_a_candidate_config"])
+        self.assertTrue(tiers["config_only"]["requires_independent_b_execution"])
+        self.assertTrue(tiers["config_only"]["requires_independent_e_evaluation"])
+        self.assertIn("src/models/", tiers["config_only"]["forbidden_changed_prefixes"])
+        self.assertIn("starter/", tiers["config_only"]["forbidden_changed_prefixes"])
+
+    def test_governance_tier_violations_enforces_config_only_eligibility(self):
+        valid = {
+            "contract_type": "experiment_spec",
+            "governance_tier": "config_only",
+            "change_type": "hyperparameter_only",
+            "scope": {
+                "new_features_allowed": False,
+                "model_family_change_allowed": False,
+                "official_evaluator_change_allowed": False,
+                "model_or_training_source_change_allowed": False,
+            },
+        }
+        self.assertEqual(governance_tier_violations(valid), [])
+        bad_change = {**valid, "change_type": "loss_only"}
+        self.assertTrue(governance_tier_violations(bad_change))
+        bad_scope = {
+            **valid,
+            "scope": {**valid["scope"], "model_or_training_source_change_allowed": True},
+        }
+        self.assertTrue(governance_tier_violations(bad_scope))
+        bad_tier = {**valid, "governance_tier": "unbounded"}
+        self.assertTrue(governance_tier_violations(bad_tier))
+
+    def test_slimmed_current_state_archives_and_canonical_starter_only(self):
+        state = json.loads(
+            (ROOT / "coordination" / "current_state.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("state_archives", state)
+        for exp_id, relative in state["state_archives"].items():
+            archive_path = ROOT / relative
+            self.assertTrue(archive_path.is_file(), f"missing archive for {exp_id}: {relative}")
+            payload = json.loads(archive_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["experiment_id"], exp_id)
+        self.assertFalse((ROOT / "baseline").exists())
+        self.assertTrue((ROOT / "starter" / "evaluate.py").is_file())
 
 
 if __name__ == "__main__":

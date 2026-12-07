@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 import re
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback for unit imports
+    tomllib = None  # type: ignore[assignment]
 from typing import Any, Iterable
 
 
@@ -30,6 +33,8 @@ CONTRACT_SHA_FIELDS = {
     "final_approval": "commit_sha",
 }
 OPTIONAL_IMPLEMENTATION_SHA_CONTRACTS = {"feature_proposal", "model_proposal"}
+GOVERNANCE_TIERS = {"standard", "config_only"}
+CONFIG_ONLY_CHANGE_TYPES = {"hyperparameter_only", "config_only"}
 
 
 def json_files(paths: Iterable[Path]) -> Iterable[Path]:
@@ -117,6 +122,37 @@ def contract_sha_format_violations(document: Any) -> list[str]:
     return violations
 
 
+def governance_tier_violations(document: Any) -> list[str]:
+    """Enforce fail-closed tiered-governance eligibility on experiment specs."""
+    if not isinstance(document, dict) or document.get("contract_type") != "experiment_spec":
+        return []
+    tier = document.get("governance_tier", "standard")
+    if tier not in GOVERNANCE_TIERS:
+        return [f"$.governance_tier: unsupported tier {tier!r}"]
+    if tier != "config_only":
+        return []
+    violations: list[str] = []
+    if document.get("change_type") not in CONFIG_ONLY_CHANGE_TYPES:
+        violations.append(
+            "$.change_type: config_only governance_tier requires hyperparameter_only or config_only"
+        )
+    scope = document.get("scope")
+    if not isinstance(scope, dict):
+        violations.append("$.scope: must be an object for config_only governance_tier")
+    else:
+        for flag in (
+            "new_features_allowed",
+            "model_family_change_allowed",
+            "official_evaluator_change_allowed",
+            "model_or_training_source_change_allowed",
+        ):
+            if scope.get(flag) is not False:
+                violations.append(
+                    f"$.scope.{flag}: config_only governance_tier requires false"
+                )
+    return violations
+
+
 def main() -> int:
     failures: list[str] = []
 
@@ -143,6 +179,10 @@ def main() -> int:
                 f"{path.relative_to(ROOT)}: {item}"
                 for item in contract_sha_format_violations(document)
             )
+            failures.extend(
+                f"{path.relative_to(ROOT)}: {item}"
+                for item in governance_tier_violations(document)
+            )
             failures.extend(provenance_violations(document, path.relative_to(ROOT)))
 
     interventions = ROOT / "governance" / "manual_interventions.jsonl"
@@ -155,7 +195,10 @@ def main() -> int:
             except json.JSONDecodeError as exc:
                 failures.append(f"{interventions.relative_to(ROOT)}:{line_number}: invalid JSONL: {exc}")
 
-    for path in sorted((ROOT / ".codex").rglob("*.toml")):
+    toml_paths = sorted((ROOT / ".codex").rglob("*.toml"))
+    if toml_paths and tomllib is None:
+        failures.append(".codex/*.toml: Python 3.11+ tomllib is required to validate TOML files")
+    for path in toml_paths if tomllib is not None else []:
         try:
             with path.open("rb") as handle:
                 tomllib.load(handle)

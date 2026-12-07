@@ -42,6 +42,12 @@ Agents write only in their owned area unless A records an exception in `governan
 - `SYNTHETIC_SMOKE_ALLOWED`: implementation is committed on a clean worktree and repository contracts, protected files, and unit tests pass. Synthetic smoke results prove interface operability only and are not metric evidence.
 - `REAL_VALID_RUN_ALLOWED`: the governance PR is human-merged, C confirms the development-data date/hash and same-user pair feasibility, B freezes a clean full-SHA implementation, baseline and candidate use the same B commit/data/features/seed/budget, and required GitHub checks are enforced or a human-approved substitute is recorded. Test access remains forbidden.
 
+## Governance tiers
+
+- `standard` (default): full five-role workflow (`A -> C/D -> A -> B -> E -> A`) required for any feature, model, training, or harness source code change.
+- `config_only` (fast-track): four-step workflow (`A -> B -> E -> A`) permitted only when `change_type` is `hyperparameter_only` or `config_only` and `scope` explicitly sets `new_features_allowed`, `model_family_change_allowed`, `official_evaluator_change_allowed`, and `model_or_training_source_change_allowed` to `false`. Under `config_only`, A may author the single-variable JSON config directly under `configs/candidates/<name>.json` and route directly to B without C/D PR roundtrips; any edit under `src/` or `starter/` is strictly rejected by PR checks, while independent B execution, immutable artifact hashing, independent E evaluation, protected hashes, and `test_access=false` remain unchanged.
+- Hot state hygiene: `coordination/current_state.json` stores only active routing, gates, latest decision summary, and pointers; completed historical setup/readiness snapshots belong in `coordination/iterations/<experiment_id>/state_archive.json`.
+
 ## Git rules
 
 - Work on role branches; do not commit directly to `main`.

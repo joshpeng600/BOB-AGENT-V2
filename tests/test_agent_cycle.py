@@ -25,6 +25,7 @@ from tools.run_agent_cycle import (
     completed_experiment_ids,
     create_handoff_manifest,
     determine_receivers,
+    effective_pr_governance_tier,
     experiment_comparison,
     fast_forward_to_origin_main,
     generate_reports,
@@ -35,12 +36,15 @@ from tools.run_agent_cycle import (
     next_experiment_id,
     normalize_receivers,
     parse_pr_number,
+    resolve_governance_tier,
     role_command_environment,
+    role_owns_path,
     run_campaign,
     select_target_experiment,
     snapshot_artifacts_to_store,
     validate_campaign_authorization,
     validate_campaign_data_dir,
+    validate_config_only_spec,
     validate_agent_result,
     validate_runtime_environment,
     verify_handoff_manifest,
@@ -1108,6 +1112,375 @@ class CampaignStateTests(unittest.TestCase):
             self.assertEqual(saved["status"], "COMPLETED")
             self.assertEqual(saved["completed_experiment_ids"], ["exp_010"])
             self.assertFalse(saved["test_access"])
+
+    def test_config_only_tier_pr_ownership_and_code_guardrails(self):
+        self.assertFalse(role_owns_path("A", "configs/candidates/exp_010.json"))
+        self.assertTrue(
+            role_owns_path(
+                "A", "configs/candidates/exp_010.json", governance_tier="config_only"
+            )
+        )
+        self.assertFalse(
+            role_owns_path(
+                "A", "configs/candidates/nested/exp_010.json", governance_tier="config_only"
+            )
+        )
+        self.assertFalse(
+            role_owns_path("A", "src/models/fm.py", governance_tier="config_only")
+        )
+
+        # Standard tier still blocks A from authoring candidate configs
+        ready, reasons = assess_pr(
+            successful_pr(["configs/candidates/exp_010.json"]),
+            expected_role="A",
+            governance_tier="standard",
+        )
+        self.assertFalse(ready)
+        self.assertTrue(any("does not own" in reason for reason in reasons))
+
+        # config_only tier allows A to author candidate JSON + coordination state
+        ready, reasons = assess_pr(
+            successful_pr(
+                [
+                    "experiments/exp_010.json",
+                    "configs/candidates/exp_010.json",
+                    "coordination/current_state.json",
+                ]
+            ),
+            expected_role="A",
+            governance_tier="config_only",
+        )
+        self.assertTrue(ready)
+        self.assertEqual(reasons, [])
+
+        # config_only tier blocks ANY role from editing src/ or starter/
+        ready, reasons = assess_pr(
+            successful_pr(["src/models/fm.py"]),
+            expected_role="D",
+            governance_tier="config_only",
+        )
+        self.assertFalse(ready)
+        self.assertTrue(any("config_only tier forbids" in reason for reason in reasons))
+
+    def test_effective_pr_governance_tier_requires_valid_committed_config_only_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worktree = Path(tmp)
+            (worktree / "coordination").mkdir()
+            (worktree / "experiments").mkdir()
+            (worktree / "coordination" / "current_experiment.json").write_text(
+                json.dumps({"experiment_id": "exp_010", "governance_tier": "config_only"}),
+                encoding="utf-8",
+            )
+            valid_spec = {
+                "experiment_id": "exp_010",
+                "governance_tier": "config_only",
+                "change_type": "hyperparameter_only",
+                "scope": {
+                    "new_features_allowed": False,
+                    "model_family_change_allowed": False,
+                    "official_evaluator_change_allowed": False,
+                    "model_or_training_source_change_allowed": False,
+                },
+                "task": {"evaluation_split": "valid", "test_access_allowed": False},
+            }
+            (worktree / "experiments" / "exp_010.json").write_text(
+                json.dumps(valid_spec), encoding="utf-8"
+            )
+            self.assertEqual(
+                effective_pr_governance_tier(
+                    "standard", role="A", worktree=worktree, experiment_id="exp_010"
+                ),
+                "config_only",
+            )
+            # Non-A role cannot promote a standard repo state into config_only
+            self.assertEqual(
+                effective_pr_governance_tier(
+                    "standard", role="B", worktree=worktree, experiment_id="exp_010"
+                ),
+                "standard",
+            )
+            # Forged spec with loss_only fails closed
+            forged = dict(valid_spec, change_type="loss_only")
+            (worktree / "experiments" / "exp_010.json").write_text(
+                json.dumps(forged), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(CycleError, "change_type"):
+                effective_pr_governance_tier(
+                    "standard", role="A", worktree=worktree, experiment_id="exp_010"
+                )
+
+    def test_config_only_fast_track_cycle_routes_a_b_e_a_in_four_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coordination = root / "coordination"
+            governance = root / "governance"
+            experiments_dir = root / "experiments"
+            coordination.mkdir()
+            governance.mkdir()
+            experiments_dir.mkdir()
+            runtime = root / "artifacts" / "campaign"
+            package = root / "private-package"
+            package.mkdir()
+            (package / "valid_predictions.csv").write_bytes(
+                b"row_id,user_id,video_id,score\n0,u,v,0.5\n"
+            )
+            runtime_config = PrivateRuntimeConfig(
+                config_path=root / "private-config.json",
+                dev_data_dir=root / "private-dev-data",
+                artifact_root=root / "private-artifact-store",
+                fingerprint="f" * 64,
+            )
+            authorization = {
+                "status": "ALLOWED",
+                "experiment_ids": ["exp_010"],
+                "max_completed_experiments": 1,
+                "max_role_steps": 6,
+                "data_mode": "train_valid_only",
+                "automatic_public_valid": True,
+                "allowed_governance_tiers": ["config_only"],
+                "test_access": False,
+                "final_approval_allowed": False,
+            }
+            valid_spec = {
+                "experiment_id": "exp_010",
+                "governance_tier": "config_only",
+                "change_type": "hyperparameter_only",
+                "scope": {
+                    "new_features_allowed": False,
+                    "model_family_change_allowed": False,
+                    "official_evaluator_change_allowed": False,
+                    "model_or_training_source_change_allowed": False,
+                },
+                "task": {"evaluation_split": "valid", "test_access_allowed": False},
+            }
+
+            def write_state(*, active, receiver, gate="BLOCKED", terminal=False, tier="standard"):
+                current = {
+                    "experiment_id": active,
+                    "governance_tier": tier,
+                    "repository_experiment_spec": f"experiments/{active}.json",
+                    "status": "COMPLETED_ACCEPTED" if terminal else "APPROVED_FOR_VALID_RUN",
+                }
+                state = {
+                    "active_experiment_id": active,
+                    "governance_tier": tier,
+                    "next_receiver": receiver,
+                    "bounded_campaign_authorization": authorization,
+                    "consecutive_no_improve": 0,
+                    "stage_gates": {"REAL_VALID_RUN_ALLOWED": {"status": gate}},
+                }
+                (coordination / "current_experiment.json").write_text(
+                    json.dumps(current), encoding="utf-8"
+                )
+                (coordination / "current_state.json").write_text(
+                    json.dumps(state), encoding="utf-8"
+                )
+
+            write_state(active="exp_009", receiver="A", terminal=True, tier="standard")
+            history = coordination / "experiment_history.jsonl"
+            history.write_text("", encoding="utf-8")
+            (governance / "policy.json").write_text(
+                json.dumps(
+                    {"max_single_round_seconds": 3600, "consecutive_no_improve": 3}
+                ),
+                encoding="utf-8",
+            )
+
+            # Separate A planning worktree with committed valid config_only spec
+            a_worktree = root / "worktree-a"
+            (a_worktree / "coordination").mkdir(parents=True)
+            (a_worktree / "experiments").mkdir(parents=True)
+            (a_worktree / "coordination" / "current_experiment.json").write_text(
+                json.dumps({"experiment_id": "exp_010", "governance_tier": "config_only"}),
+                encoding="utf-8",
+            )
+            (a_worktree / "experiments" / "exp_010.json").write_text(
+                json.dumps(valid_spec), encoding="utf-8"
+            )
+
+            sync_count = 0
+
+            def sync_state(_repo):
+                nonlocal sync_count
+                sync_count += 1
+                if sync_count == 2:
+                    (experiments_dir / "exp_010.json").write_text(
+                        json.dumps(valid_spec), encoding="utf-8"
+                    )
+                    write_state(
+                        active="exp_010",
+                        receiver="B",
+                        gate="ALLOWED",
+                        tier="config_only",
+                    )
+                elif sync_count == 5:
+                    write_state(
+                        active="exp_010",
+                        receiver="A",
+                        gate="CONSUMED_BLOCKED",
+                        terminal=True,
+                        tier="config_only",
+                    )
+                    history.write_text(
+                        json.dumps(
+                            {
+                                "record_type": "experiment_decision",
+                                "experiment_id": "exp_010",
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                return "a" * 40
+
+            roles = ["A", "B", "E", "A"]
+            next_roles = ["B", "E", "A", "A"]
+            results = []
+            for index, (role, next_role) in enumerate(zip(roles, next_roles), 1):
+                results.append(
+                    safe_result(
+                        role=role,
+                        experiment_id="exp_010",
+                        commit_sha="a" * 40,
+                        pr_url=f"https://github.com/example/repo/pull/{index}",
+                        role_worktree=str(a_worktree if index == 1 else root),
+                        next_receiver=next_role,
+                        large_artifact_paths=[str(package)] if role == "B" else [],
+                        formal_metrics_produced=role == "E",
+                    )
+                )
+            args = SimpleNamespace(
+                experiment="exp_010",
+                max_iterations=1,
+                max_role_steps=6,
+                runtime_root=runtime,
+                worktree_root=root / "worktrees",
+                timeout_seconds=1,
+                poll_seconds=5,
+            )
+            with (
+                patch("tools.run_agent_cycle.sync_main_checkout", side_effect=sync_state),
+                patch("tools.run_agent_cycle.verify_protected"),
+                patch(
+                    "tools.run_agent_cycle.load_private_runtime_config",
+                    return_value=runtime_config,
+                ),
+                patch("tools.run_agent_cycle.validate_runtime_environment"),
+                patch(
+                    "tools.run_agent_cycle.validate_campaign_data_dir",
+                    return_value=(root / "data", "d" * 64),
+                ),
+                patch(
+                    "tools.run_agent_cycle.dispatch_role", side_effect=results
+                ) as dispatch,
+                patch(
+                    "tools.run_agent_cycle.require_clean_worktree",
+                    return_value="a" * 40,
+                ),
+                patch(
+                    "tools.run_agent_cycle.watch_pr",
+                    return_value={"ready": True, "reasons": [], "pr": {}},
+                ) as watch,
+            ):
+                self.assertEqual(run_campaign(root, args), 0)
+
+            self.assertEqual(
+                [call.kwargs["role"] for call in dispatch.call_args_list],
+                ["A", "B", "E", "A"],
+            )
+            self.assertEqual(
+                [call.kwargs["governance_tier"] for call in watch.call_args_list],
+                ["config_only", "config_only", "config_only", "config_only"],
+            )
+            saved = json.loads(
+                (runtime / "campaign_state.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(saved["status"], "COMPLETED")
+            self.assertEqual(saved["role_steps_completed"], 4)
+            self.assertEqual(saved["completed_experiment_ids"], ["exp_010"])
+            self.assertFalse(saved["test_access"])
+
+    def test_campaign_rejects_unauthorized_governance_tier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coordination = root / "coordination"
+            governance = root / "governance"
+            coordination.mkdir()
+            governance.mkdir()
+            runtime = root / "artifacts" / "campaign"
+            runtime_config = PrivateRuntimeConfig(
+                config_path=root / "private-config.json",
+                dev_data_dir=root / "private-dev-data",
+                artifact_root=root / "private-artifact-store",
+                fingerprint="f" * 64,
+            )
+            authorization = {
+                "status": "ALLOWED",
+                "experiment_ids": ["exp_010"],
+                "max_completed_experiments": 1,
+                "max_role_steps": 6,
+                "data_mode": "train_valid_only",
+                "automatic_public_valid": True,
+                "allowed_governance_tiers": ["standard"],
+                "test_access": False,
+                "final_approval_allowed": False,
+            }
+            (coordination / "current_experiment.json").write_text(
+                json.dumps(
+                    {
+                        "experiment_id": "exp_010",
+                        "governance_tier": "config_only",
+                        "status": "APPROVED_FOR_VALID_RUN",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (coordination / "current_state.json").write_text(
+                json.dumps(
+                    {
+                        "active_experiment_id": "exp_010",
+                        "governance_tier": "config_only",
+                        "next_receiver": "B",
+                        "bounded_campaign_authorization": authorization,
+                        "consecutive_no_improve": 0,
+                        "stage_gates": {"REAL_VALID_RUN_ALLOWED": {"status": "ALLOWED"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (coordination / "experiment_history.jsonl").write_text("", encoding="utf-8")
+            (governance / "policy.json").write_text(
+                json.dumps({"max_single_round_seconds": 3600, "consecutive_no_improve": 3}),
+                encoding="utf-8",
+            )
+            args = SimpleNamespace(
+                experiment="exp_010",
+                max_iterations=1,
+                max_role_steps=6,
+                runtime_root=runtime,
+                worktree_root=root / "worktrees",
+                timeout_seconds=1,
+                poll_seconds=5,
+            )
+            with (
+                patch("tools.run_agent_cycle.sync_main_checkout", return_value="a" * 40),
+                patch("tools.run_agent_cycle.verify_protected"),
+                patch(
+                    "tools.run_agent_cycle.load_private_runtime_config",
+                    return_value=runtime_config,
+                ),
+                patch("tools.run_agent_cycle.validate_runtime_environment"),
+                patch(
+                    "tools.run_agent_cycle.validate_campaign_data_dir",
+                    return_value=(root / "data", "d" * 64),
+                ),
+            ):
+                with self.assertRaisesRegex(CycleError, "not authorized by campaign"):
+                    run_campaign(root, args)
+            saved = json.loads(
+                (runtime / "campaign_state.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(saved["stop_reason"], "GOVERNANCE_TIER_NOT_AUTHORIZED")
 
 
 if __name__ == "__main__":

@@ -6,13 +6,15 @@
   "created_at_utc": "YYYY-MM-DDTHH:MM:SSZ",
   "approved_against_commit_sha": "REPLACE_WITH_FULL_40_CHARACTER_SHA",
   "status": "PROPOSED|APPROVED_FOR_IMPLEMENTATION",
-  "change_type": "loss_only|feature_only|model_only",
+  "governance_tier": "standard|config_only",
+  "change_type": "loss_only|feature_only|model_only|hyperparameter_only|config_only",
   "hypothesis": "One falsifiable validation-only hypothesis",
   "scope": {
     "single_variable": "exactly one independently attributable change",
     "new_features_allowed": false,
     "model_family_change_allowed": false,
-    "official_evaluator_change_allowed": false
+    "official_evaluator_change_allowed": false,
+    "model_or_training_source_change_allowed": false
   },
   "task": {
     "ranking_scope": "within_user",

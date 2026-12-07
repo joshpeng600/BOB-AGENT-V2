@@ -57,5 +57,43 @@
     "organizer_side_scoring_only": true,
     "label_free_identity_contract_required": true,
     "single_frozen_submission_required": true
+  },
+  "governance_tiers": {
+    "standard": {
+      "description": "Full five-role workflow (A -> C/D -> A -> B -> E -> A) required for any feature, model, training, or harness source code change.",
+      "required_roles": [
+        "A",
+        "C",
+        "D",
+        "B",
+        "E"
+      ],
+      "allow_a_candidate_config": false,
+      "forbidden_changed_prefixes": [
+        "starter/"
+      ]
+    },
+    "config_only": {
+      "description": "Fast-track four-step workflow (A -> B -> E -> A) for hyperparameter/config-only experiments with zero source code or data/feature changes.",
+      "allowed_change_types": [
+        "hyperparameter_only",
+        "config_only"
+      ],
+      "required_roles": [
+        "A",
+        "B",
+        "E"
+      ],
+      "allow_a_candidate_config": true,
+      "forbidden_changed_prefixes": [
+        "starter/",
+        "src/data/",
+        "src/models/",
+        "src/training/"
+      ],
+      "requires_independent_b_execution": true,
+      "requires_independent_e_evaluation": true,
+      "requires_unchanged_data_and_code": true
+    }
   }
 }

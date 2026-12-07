@@ -80,11 +80,14 @@ committed a `bounded_campaign_authorization` in
     "max_role_steps": 30,
     "data_mode": "train_valid_only",
     "automatic_public_valid": true,
+    "allowed_governance_tiers": ["standard", "config_only"],
     "test_access": false,
     "final_approval_allowed": false
   }
 }
 ```
+
+`allowed_governance_tiers` is optional and defaults to `["standard", "config_only"]`. Setting it to `["config_only"]` restricts the campaign strictly to the four-step `A -> B -> E -> A` fast-track (zero `src/` or `starter/` edits allowed in any PR).
 
 The runner validates this record but never creates, edits, or extends it. For
 every role step it requires a clean full commit SHA, a PR whose head is exactly

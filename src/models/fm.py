@@ -8,8 +8,28 @@ def sigmoid(values: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(values, -30, 30)))
 
 
+def sparse_accumulate(
+    flat_ids: np.ndarray,
+    flat_w: np.ndarray,
+    flat_v: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized sparse gradient aggregation via sort + np.add.reduceat."""
+    order = np.argsort(flat_ids)
+    sorted_ids = flat_ids[order]
+    mask = np.empty(len(sorted_ids), dtype=bool)
+    mask[0] = True
+    mask[1:] = sorted_ids[1:] != sorted_ids[:-1]
+    starts = np.flatnonzero(mask)
+    active_ids = sorted_ids[starts]
+    grad_w = np.add.reduceat(flat_w[order], starts)
+    grad_v = np.add.reduceat(flat_v[order], starts, axis=0)
+    return active_ids, grad_w, grad_v
+
+
 class FactorizationMachine:
-    """Factorization Machine with the official Adam/SGD update behaviour."""
+    """Factorization Machine supporting official dense Adam and accelerated sparse Adam."""
+
+    VALID_OPTIMIZER_MODES = ("dense", "sparse")
 
     def __init__(
         self,
@@ -18,20 +38,27 @@ class FactorizationMachine:
         learning_rate: float = 0.001,
         l2: float = 1e-6,
         seed: int = 0,
+        optimizer_mode: str = "dense",
     ) -> None:
         if feature_dim < 1 or embedding_dim < 1:
             raise ValueError("feature_dim and embedding_dim must be positive")
+        if optimizer_mode not in self.VALID_OPTIMIZER_MODES:
+            raise ValueError(
+                f"optimizer_mode must be one of {self.VALID_OPTIMIZER_MODES}, got {optimizer_mode!r}"
+            )
         rng = np.random.default_rng(seed)
         self.V = rng.normal(0, 0.01, (feature_dim, embedding_dim)).astype(np.float32)
         self.W = np.zeros(feature_dim, dtype=np.float32)
         self.b = np.float32(0.0)
         self.learning_rate = float(learning_rate)
         self.l2 = float(l2)
+        self.optimizer_mode = optimizer_mode
         self.mV = np.zeros_like(self.V)
         self.vV = np.zeros_like(self.V)
         self.mW = np.zeros_like(self.W)
         self.vW = np.zeros_like(self.W)
         self.t = 0
+        self.step_count = np.zeros(feature_dim, dtype=np.int64)
 
     def logits(self, features: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         features = self._validate_features(features)
@@ -48,15 +75,24 @@ class FactorizationMachine:
             raise ValueError("pointwise batch must contain at least one row")
         scores, embeddings, summed = self.logits(features)
         gradient = ((sigmoid(scores) - labels) / len(labels)).astype(np.float32)
-        grad_v = np.zeros_like(self.V)
-        grad_w = np.zeros_like(self.W)
-        np.add.at(grad_w, features, gradient[:, None])
-        np.add.at(
-            grad_v,
-            features,
-            gradient[:, None, None] * (summed[:, None, :] - embeddings),
-        )
-        self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
+        if self.optimizer_mode == "sparse":
+            flat_ids = features.ravel()
+            flat_w = np.repeat(gradient, features.shape[1])
+            flat_v = (
+                gradient[:, None, None] * (summed[:, None, :] - embeddings)
+            ).reshape(-1, self.V.shape[1])
+            active_ids, grad_w, grad_v = sparse_accumulate(flat_ids, flat_w, flat_v)
+            self._apply_sparse_adam(active_ids, grad_v, grad_w)
+        else:
+            grad_v = np.zeros_like(self.V)
+            grad_w = np.zeros_like(self.W)
+            np.add.at(grad_w, features, gradient[:, None])
+            np.add.at(
+                grad_v,
+                features,
+                gradient[:, None, None] * (summed[:, None, :] - embeddings),
+            )
+            self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
         self.b -= self.learning_rate * gradient.sum()
         probabilities = sigmoid(scores)
         return float(
@@ -76,21 +112,41 @@ class FactorizationMachine:
         neg_scores, neg_embeddings, neg_summed = self.logits(negative)
         difference = pos_scores - neg_scores
         gradient = ((sigmoid(difference) - 1.0) / len(difference)).astype(np.float32)
-        grad_v = np.zeros_like(self.V)
-        grad_w = np.zeros_like(self.W)
-        np.add.at(grad_w, positive, gradient[:, None])
-        np.add.at(grad_w, negative, -gradient[:, None])
-        np.add.at(
-            grad_v,
-            positive,
-            gradient[:, None, None] * (pos_summed[:, None, :] - pos_embeddings),
-        )
-        np.add.at(
-            grad_v,
-            negative,
-            -gradient[:, None, None] * (neg_summed[:, None, :] - neg_embeddings),
-        )
-        self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
+        if self.optimizer_mode == "sparse":
+            flat_ids = np.concatenate((positive.ravel(), negative.ravel()))
+            flat_w = np.concatenate((
+                np.repeat(gradient, positive.shape[1]),
+                np.repeat(-gradient, negative.shape[1]),
+            ))
+            flat_v = np.concatenate(
+                (
+                    (gradient[:, None, None] * (pos_summed[:, None, :] - pos_embeddings)).reshape(
+                        -1, self.V.shape[1]
+                    ),
+                    (-gradient[:, None, None] * (neg_summed[:, None, :] - neg_embeddings)).reshape(
+                        -1, self.V.shape[1]
+                    ),
+                ),
+                axis=0,
+            )
+            active_ids, grad_w, grad_v = sparse_accumulate(flat_ids, flat_w, flat_v)
+            self._apply_sparse_adam(active_ids, grad_v, grad_w)
+        else:
+            grad_v = np.zeros_like(self.V)
+            grad_w = np.zeros_like(self.W)
+            np.add.at(grad_w, positive, gradient[:, None])
+            np.add.at(grad_w, negative, -gradient[:, None])
+            np.add.at(
+                grad_v,
+                positive,
+                gradient[:, None, None] * (pos_summed[:, None, :] - pos_embeddings),
+            )
+            np.add.at(
+                grad_v,
+                negative,
+                -gradient[:, None, None] * (neg_summed[:, None, :] - neg_embeddings),
+            )
+            self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
         return float(np.mean(np.logaddexp(0.0, -difference)))
 
     def predict_scores(self, features: np.ndarray, batch_size: int = 200_000) -> np.ndarray:
@@ -113,7 +169,7 @@ class FactorizationMachine:
     predict = predict_scores
 
     def state_dict(self) -> dict[str, np.ndarray]:
-        return {
+        state = {
             "V": self.V.copy(),
             "W": self.W.copy(),
             "b": np.asarray(self.b, dtype=np.float32),
@@ -123,6 +179,9 @@ class FactorizationMachine:
             "vW": self.vW.copy(),
             "t": np.asarray(self.t, dtype=np.int64),
         }
+        if self.optimizer_mode == "sparse":
+            state["step_count"] = self.step_count.copy()
+        return state
 
     def load_state_dict(self, state: dict[str, np.ndarray]) -> None:
         required = {"V", "W", "b", "mV", "vV", "mW", "vW", "t"}
@@ -139,6 +198,15 @@ class FactorizationMachine:
             current[...] = incoming.astype(current.dtype, copy=False)
         self.b = np.float32(np.asarray(state["b"]).item())
         self.t = int(np.asarray(state["t"]).item())
+        if "step_count" in state:
+            incoming_steps = np.asarray(state["step_count"], dtype=np.int64)
+            if incoming_steps.shape != self.step_count.shape:
+                raise ValueError(
+                    f"checkpoint shape mismatch for step_count: expected {self.step_count.shape}, got {incoming_steps.shape}"
+                )
+            self.step_count[...] = incoming_steps
+        else:
+            self.step_count.fill(self.t)
 
     def _apply_adam(self, grad_v: np.ndarray, grad_w: np.ndarray) -> None:
         self.t += 1
@@ -154,6 +222,37 @@ class FactorizationMachine:
             parameter -= self.learning_rate * (
                 first / (1 - beta1**self.t)
             ) / (np.sqrt(second / (1 - beta2**self.t)) + epsilon)
+
+    def _apply_sparse_adam(
+        self, active_ids: np.ndarray, grad_v: np.ndarray, grad_w: np.ndarray
+    ) -> None:
+        self.t += 1
+        beta1, beta2, epsilon = np.float32(0.9), np.float32(0.999), np.float32(1e-8)
+        one_minus_b1 = np.float32(1.0) - beta1
+        one_minus_b2 = np.float32(1.0) - beta2
+
+        steps = self.step_count[active_ids] + 1
+        self.step_count[active_ids] = steps
+        bc1 = (1.0 - (0.9 ** steps)).astype(np.float32)
+        bc2 = (1.0 - (0.999 ** steps)).astype(np.float32)
+
+        gv = grad_v + np.float32(self.l2) * self.V[active_ids]
+        mv = beta1 * self.mV[active_ids] + one_minus_b1 * gv
+        vv = beta2 * self.vV[active_ids] + one_minus_b2 * (gv * gv)
+        self.mV[active_ids] = mv
+        self.vV[active_ids] = vv
+        self.V[active_ids] -= np.float32(self.learning_rate) * (
+            mv / bc1[:, None]
+        ) / (np.sqrt(vv / bc2[:, None]) + epsilon)
+
+        gw = grad_w + np.float32(self.l2) * self.W[active_ids]
+        mw = beta1 * self.mW[active_ids] + one_minus_b1 * gw
+        vw = beta2 * self.vW[active_ids] + one_minus_b2 * (gw * gw)
+        self.mW[active_ids] = mw
+        self.vW[active_ids] = vw
+        self.W[active_ids] -= np.float32(self.learning_rate) * (
+            mw / bc1
+        ) / (np.sqrt(vw / bc2) + epsilon)
 
     def _validate_features(self, features: np.ndarray) -> np.ndarray:
         array = np.asarray(features)

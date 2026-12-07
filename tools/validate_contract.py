@@ -35,6 +35,7 @@ REQUIRED_COMPLETED_ARTIFACTS = {
     "runner_metrics.json",
 }
 SUPPORTED_OBJECTIVES = {"pointwise_binary_cross_entropy", "same_user_bpr"}
+SUPPORTED_MODEL_FAMILIES = {"factorization_machine", "neural_fm"}
 GOVERNANCE_TIERS = {"standard", "config_only"}
 CONFIG_ONLY_CHANGE_TYPES = {"hyperparameter_only", "config_only"}
 
@@ -251,8 +252,11 @@ def _validate_feature_proposal(document: dict[str, Any]) -> None:
 def _validate_model_proposal(document: dict[str, Any]) -> None:
     if document.get("author_role") != "D":
         raise ValidationError("model_proposal author_role must be D")
-    if document.get("model_family") != "factorization_machine":
-        raise ValidationError("model family change is not approved")
+    if document.get("model_family") not in SUPPORTED_MODEL_FAMILIES:
+        raise ValidationError(
+            f"unsupported model_family {document.get('model_family')!r}; "
+            f"registered families: {sorted(SUPPORTED_MODEL_FAMILIES)}"
+        )
     _require_object(document["objective"], "objective")
     _require_object(document["sampling"], "sampling")
     _require_object(document["hyperparameters"], "hyperparameters")

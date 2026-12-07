@@ -647,6 +647,7 @@ def _execute_bound_snapshot(
     data_dir: Path, output_dir: Path, seed: int, max_batches: int | None,
     mode: str, data_snapshot: DataSnapshot, synthetic_smoke: bool = False,
 ) -> dict[str, Any]:
+    started_monotonic = time.monotonic()
     _assert_data_snapshot(data_dir, data_snapshot, "before preflight inspection")
     preflight = inspect_data(data_dir, "experiment", {"spec": spec, "config": config})
     _assert_data_snapshot(data_dir, data_snapshot, "during preflight inspection")
@@ -726,10 +727,12 @@ def _execute_bound_snapshot(
     checkpoint_hash = sha256_file(checkpoint_path)
     history_path = output_dir / "training_history.json"
     write_json(history_path, history)
+    wall_time_seconds = round(max(0.0, time.monotonic() - started_monotonic), 4)
     runner_metrics_path = output_dir / "runner_metrics.json"
     write_json(runner_metrics_path, {
         "status": "PENDING_E_REVIEW", "split": "valid",
         "objective": settings["objective"], "metrics": metrics,
+        "wall_time_seconds": wall_time_seconds,
     })
     _assert_data_snapshot(data_dir, data_snapshot, "during execution")
     return {
@@ -741,6 +744,7 @@ def _execute_bound_snapshot(
         "runner_metrics_path": runner_metrics_path, "batches_seen": batches_seen,
         "best_epoch": best_epoch, "coverage": coverage,
         "dev_max_date": preflight["max_date"],
+        "wall_time_seconds": wall_time_seconds,
     }
 
 

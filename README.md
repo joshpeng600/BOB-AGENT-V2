@@ -103,9 +103,22 @@ coordinator. Its currently implemented actions are:
 | `status` | Show the current legal receiver and cycle state (default) | Only ignored runtime summaries |
 | `report` | Render state, experiment comparison, and demo summary | Only ignored runtime summaries |
 | `step` | Dispatch one legal role; requires `--execute` | Yes, through a role worktree and PR |
-| `run` | Advance an A-authorized bounded campaign across legal role/PR/CI transitions | Yes; fail-closed and resumable within recorded limits |
+| `run` | Advance an A-authorized bounded campaign across legal role/PR/CI transitions (supports `standard` 7-step and `config_only` 4-step fast-track) | Yes; fail-closed and resumable within recorded limits |
+| `sandbox-run` | Run a single-machine governed `A → B → E → A` cycle with SHA-256 handoff and real wall-time telemetry (no GitHub/Codex required) | Writes ignored artifacts under `artifacts/agent_cycle/` |
 | `watch-pr` | Inspect a PR and the four required checks | Read-only unless `--auto-merge` is explicitly supplied |
 | `handoff` | Hash large local artifacts for private transfer | Writes an ignored handoff manifest |
+
+### Control Tower UI
+
+Inspect repository state, protected `starter/` SHA-256 verification, tiered role pipelines, champion trajectory charts, telemetry, and governance audit logs with zero extra web dependencies:
+
+```bash
+# Export a standalone offline HTML dashboard
+python tools/control_tower.py --export artifacts/control_tower.html
+
+# Or launch a live local dashboard server
+python tools/control_tower.py --serve --port 8765
+```
 
 ## Safety model
 

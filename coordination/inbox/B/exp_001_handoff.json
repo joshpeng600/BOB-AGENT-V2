@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "contract_type": "handoff",
+  "experiment_id": "exp_001",
+  "approved_against_commit_sha": "4c07e03663e7d13f11547546da7cc6ac3ea5ff98",
+  "from_role": "A",
+  "to_role": "B",
+  "status": "ACTION_REQUIRED_PRE_CYCLE_AUDIT_ROUTE_SECURITY_REPAIR",
+  "branch": "B-Part",
+  "branch_sync_commands": [
+    "git fetch origin",
+    "git switch B-Part",
+    "git merge origin/main"
+  ],
+  "implementation_scope": [
+    "tools/run_experiment.py",
+    "tools/validate_contract.py",
+    "related B-owned tests"
+  ],
+  "run_interface": [
+    "python",
+    "tools/run_experiment.py",
+    "--experiment-spec",
+    "experiments/exp_001.json",
+    "--config",
+    "configs/candidates/bpr_fm.json"
+  ],
+  "required_changes": [
+    "for completed runs require artifact entries for valid_predictions.csv, checkpoint.npz, resolved_config.json, training_history.json, and runner_metrics.json",
+    "record the raw-file SHA-256 of resolved_config.json while preserving config_hash as the canonical resolved-config object hash",
+    "reject missing or duplicate required artifact paths, absolute paths, parent traversal, and symlink escape",
+    "require resolved_config.json content to equal manifest.config and its canonical object hash to equal config_hash",
+    "cross-check prediction_hash and checkpoint_hash with their artifact entries and actual file bytes",
+    "add synthetic runner, validator, and audit tests for complete packages, tampering, missing files, duplicate paths, traversal, and symlink escape",
+    "do not run real data or produce formal validation metrics while REAL_VALID_RUN_ALLOWED is blocked",
+    "never access test"
+  ],
+  "completion_routing": {
+    "artifact_contract_fix_pr_merged": "E",
+    "governance_or_scientific_blocker": "A",
+    "other_blocker": "blocker_owner"
+  },
+  "readiness_review": {
+    "pr_number": 15,
+    "pr_url": "https://github.com/joshpeng600/BOB-AGENT/pull/15",
+    "pr_head_sha": "2ff640d3b695d8b6e3a4ee05ea2b07038e5ac43c",
+    "pr_state": "MERGED",
+    "merge_sha": "5dd9460d5904b3bf69627b005ebe4ebeb67bafe9",
+    "mergeable": true,
+    "required_actions_checks": "PASS_4_OF_4",
+    "latest_evidence_status": "READY_FOR_A_REAL_VALID_GATE",
+    "pytest_policy_blocker": false,
+    "pytest_basis": "not required by AGENTS.md or the temporary four-check manual gate; latest B evidence also reports pytest PASS",
+    "human_review_present": false,
+    "merged_by_non_bot": "LedCalamity",
+    "manual_gate_confirmation_required": false,
+    "manual_gate_completion_recorded": true
+  },
+  "e_pre_evaluation_review": {
+    "pr_number": 17,
+    "merge_sha": "05dff207484eda385c943dde57742eaf535a6906",
+    "status": "BLOCKED",
+    "expected_artifact_contract": "FAIL",
+    "prediction_contract": "PASS",
+    "protected_hashes": "PASS",
+    "evidence": "coordination/inbox/E/exp_001_pre_evaluation_readiness.md"
+  },
+  "artifact_fix_pr_review": {
+    "pr_number": 20,
+    "head_sha": "adee38640b589bd618963c3d637977f97e9ec783",
+    "implementation_sha": "24235daf9a0a5e6d4272aa16270befd9cb18bb2b",
+    "merge_sha": "1ae9a35d9324948ca6cac5af2f7b56cf588dcd2c",
+    "status": "TECHNICAL_PASS_HUMAN_RATIFIED_PENDING_E_REREVIEW",
+    "passing_evidence": [
+      "clean pytest 85 passed",
+      "clean unittest 85 of 85 passed",
+      "clean audit tests 20 of 20 passed",
+      "repository contracts passed",
+      "protected hashes passed",
+      "prediction contract passed"
+    ],
+    "required_followup": [
+      "independent E technical rereview of PR #20 and PR #21 after the human decision was recorded"
+    ]
+  },
+  "artifact_followup_pr_review": {
+    "pr_number": 22,
+    "head_sha": "7477009032f37e57a38099955b7e6aff3c261c19",
+    "implementation_sha": "366951c06be3aedddca4f6da7f35e479ed374df4",
+    "merge_sha": "cb61b52affd5ecdb4095312087400fb482d8301b",
+    "status": "TECHNICAL_PASS_HUMAN_RATIFIED_PENDING_E_REREVIEW",
+    "required_actions_checks": "PASS_4_OF_4_VERIFIED_VIA_GITHUB_API",
+    "cross_role_change": "tools/audit_run.py is E-owned and was modified by B after the exact PR #20 exception",
+    "cross_role_exception_recorded": true,
+    "decision_request": "coordination/inbox/A/exp_001_pr_22_ownership_decision_request.json"
+  },
+  "ownership_boundary": {
+    "B_owned": [
+      "tools/run_experiment.py",
+      "tools/validate_contract.py",
+      "tests/"
+    ],
+    "E_owned": [
+      "tools/audit_run.py"
+    ],
+    "rule": "B must not modify tools/audit_run.py without an explicit recorded human exception; E must not modify B-owned tests without an explicit recorded human exception"
+  },
+  "pr_25_incident": {
+    "merge_sha": "afe5b795abacb408c668f05db1a61b6a5af03879",
+    "evidence_accepted": false,
+    "quarantine_status": "QUARANTINED_NOT_ACCEPTED",
+    "use_for_experiment_selection": false,
+    "decision_request": "coordination/inbox/A/exp_001_pr_25_gate_incident_decision_request.json",
+    "human_disposition": "PERMANENT_QUARANTINE_AND_ONE_FRESH_RERUN_APPROVED_PENDING_SECURITY_PRECONDITIONS"
+  },
+  "pre_cycle_security_repair": {
+    "b_owned_implementation": [
+      "tools/validate_contract.py",
+      "tools/run_experiment.py",
+      "tests/"
+    ],
+    "required_behavior": [
+      "audit acceptance binds experiment_id, run variant, experiment_spec_path/hash, config_path/raw hash, and resolved config to the approved exp_001 baseline or candidate route",
+      "use config_input_hash exclusively for the raw SHA-256 of config_path bytes; preserve config_hash as the stable canonical hash of the fully resolved manifest.config object",
+      "forged experiment/config route combinations fail closed before evidence acceptance",
+      "B-owned tests reproduce and reject both forged audit routing and prediction replacement during E evaluation",
+      "no real data, formal metrics, or test access during repair"
+    ],
+    "coordination_boundary": "E owns tools/safe_evaluate.py; B must not edit it without a new exact exception, and E must not edit B-owned tests"
+  },
+  "future_single_run_constraints": {
+    "active_now": false,
+    "attempts_after_later_a_gate": 1,
+    "split": "valid-only",
+    "same_clean_commit": true,
+    "same_data_hash": true,
+    "same_features": true,
+    "seed": 0,
+    "same_training_budget": true,
+    "reuse_pr_25_evidence": false,
+    "test_access": false
+  },
+  "next_action": "repair only the audit-route binding and B-owned regressions on B-Part; do not execute or reproduce a formal run until a later A state on main explicitly says REAL_VALID_RUN_ALLOWED=ALLOWED",
+  "rollback_config": "configs/approved/baseline_fm.json",
+  "experiment_spec": "experiments/exp_001.json"
+}

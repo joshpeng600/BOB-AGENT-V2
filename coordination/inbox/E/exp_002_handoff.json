@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "contract_type": "handoff",
+  "experiment_id": "exp_002",
+  "approved_against_commit_sha": "8eb5bad5d1ce24ee8d68451dddd45a10414119c5",
+  "from_role": "A",
+  "to_role": "E",
+  "status": "WAIT_FOR_MERGED_B_D_SETUP_EVIDENCE",
+  "experiment_spec": "experiments/exp_002.json",
+  "required_checks": [
+    "pre-review baseline and candidate route binding after B generalizes the baseline objective contract",
+    "confirm approved exp_001 BPR champion is the exp_002 baseline and candidate differs only by negatives_per_positive=2",
+    "confirm manifest hashes, immutable prediction ingress, formal max_batches binding, valid-only evaluation, and test isolation remain fail closed",
+    "run only synthetic and contract tests while no immutable formal B package exists",
+    "do not score, train, modify predictions, create formal metrics, create final approval, or access test"
+  ],
+  "formal_evaluation_allowed": false,
+  "required_return_paths": [
+    "coordination/inbox/E/exp_002_pre_evaluation_readiness.md"
+  ],
+  "merge_requirement": "return evidence must be merged to main before A may use it as a gate",
+  "next_receiver": "A"
+}

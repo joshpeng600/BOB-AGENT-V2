@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "contract_type": "run_manifest",
+  "experiment_id": "exp-YYYYMMDD-NNN",
+  "run_id": "run-YYYYMMDD-NNN",
+  "commit_sha": "REPLACE_WITH_FULL_40_CHARACTER_SHA",
+  "worktree_clean": true,
+  "started_at_utc": "YYYY-MM-DDTHH:MM:SSZ",
+  "finished_at_utc": "YYYY-MM-DDTHH:MM:SSZ",
+  "executor_role": "B",
+  "experiment_spec_path": "experiments/exp_NNN.json",
+  "experiment_spec_hash": "REPLACE_WITH_EXPERIMENT_SPEC_SHA256",
+  "run_variant": "baseline|candidate",
+  "objective": "pointwise_binary_cross_entropy|same_user_bpr",
+  "config_path": "configs/candidates/example.json",
+  "config_input_hash": "REPLACE_WITH_RAW_REPOSITORY_CONFIG_FILE_SHA256",
+  "config_hash": "REPLACE_WITH_CANONICAL_RESOLVED_CONFIG_OBJECT_SHA256",
+  "config": {
+    "model": "REPLACE_ME"
+  },
+  "data": {
+    "dataset": "KuaiRand-Pure",
+    "split": "valid",
+    "hash": "REPLACE_WITH_DATA_SHA256"
+  },
+  "data_hash": "REPLACE_WITH_DATA_SHA256",
+  "seed": 0,
+  "mode": "valid-only",
+  "max_batches": null,
+  "evidence_tier": "formal_valid|synthetic_only",
+  "dev_max_date": 20220428,
+  "environment": {
+    "python": "X.Y.Z",
+    "platform": "platform string",
+    "requirements_sha256": "64-character SHA-256"
+  },
+  "protected_hashes": {
+    "starter/evaluate.py": "ecfde28392eb14fec4f488083251df50624e1af2b86278b962daecfb42d195de",
+    "starter/data.py": "1bf54f5f3a9f590eab2f87f09a3c27422031867a20a5328d56cbd8c7db36e541",
+    "starter/submit.py": "ab01bb2b970ae2a9f2ead299f5240b71ff4126c2d9bb0e0c4de6c7e245dc148c",
+    "starter/baseline_scores.json": "950f98181770c030a68bdddab7be3c0abbf060531f54455a6a6f81a4cb003324"
+  },
+  "commands": [],
+  "prediction_hash": "REPLACE_WITH_PREDICTION_SHA256",
+  "checkpoint_hash": "REPLACE_WITH_CHECKPOINT_SHA256",
+  "artifacts": [
+    {
+      "path": "valid_predictions.csv",
+      "sha256": "REPLACE_WITH_PREDICTION_SHA256"
+    },
+    {
+      "path": "checkpoint.npz",
+      "sha256": "REPLACE_WITH_CHECKPOINT_SHA256"
+    },
+    {
+      "path": "resolved_config.json",
+      "sha256": "REPLACE_WITH_RAW_RESOLVED_CONFIG_FILE_SHA256"
+    },
+    {
+      "path": "training_history.json",
+      "sha256": "REPLACE_WITH_TRAINING_HISTORY_SHA256"
+    },
+    {
+      "path": "runner_metrics.json",
+      "sha256": "REPLACE_WITH_RUNNER_METRICS_SHA256"
+    }
+  ],
+  "status": "completed|failed|stopped|synthetic_smoke"
+}

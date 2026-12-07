@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "state": "EXP_002_COMPLETED_REJECTED",
+  "owner": "A",
+  "next_receiver": "A",
+  "approved_against_commit_sha": "a673dbab096aabc19d3e3b8c877b80f03aaccdb3",
+  "blocked_by": [
+    "test and final release remain blocked pending a separate exact human final approval"
+  ],
+  "active_experiment_id": "exp_002",
+  "governance_tier": "standard",
+  "experiment_spec_path": "experiments/exp_002.json",
+  "approved_baseline_config_path": "configs/approved/exp_001.json",
+  "starter_contract_verified": true,
+  "protected_hashes_pinned": true,
+  "contract_fields": {
+    "experiment_identifier": "experiment_id",
+    "approval_baseline": "approved_against_commit_sha",
+    "implementation_reference": "implementation_commit_sha",
+    "producing_git_commit": "commit_sha"
+  },
+  "stage_gates": {
+    "IMPLEMENTATION_ALLOWED": {
+      "status": "ALLOWED",
+      "permits": "committed role implementation and synthetic-fixture verification only"
+    },
+    "SYNTHETIC_SMOKE_ALLOWED": {
+      "status": "ALLOWED_AND_COMPLETED",
+      "evidence": "coordination/inbox/B/exp_002_setup_readiness.md",
+      "permits": "the merged one-batch synthetic baseline and candidate smoke only; synthetic evidence is never formal metric evidence"
+    },
+    "REAL_VALID_RUN_ALLOWED": {
+      "status": "CONSUMED_BLOCKED",
+      "evidence": "coordination/inbox/A/exp_002_cycle_gate_activation_20260831.md",
+      "permits": "no further exp_002 run; the single authorized pair was consumed and independently evaluated; PR #25 evidence and test remain forbidden"
+    }
+  },
+  "role_statuses": {
+    "B": "FORMAL_PAIR_COMPLETED_PR_50",
+    "C": "FEASIBILITY_PASS_PR_45",
+    "D": "CONFIG_ONLY_DELIVERY_PASS_PR_46",
+    "E": "FORMAL_EVALUATION_REJECTED_PR_52"
+  },
+  "cycle_decision": {
+    "decision": "REJECT",
+    "result_classification": "NO_IMPROVEMENT",
+    "decided_at_utc": "2026-08-31T03:20:22Z",
+    "experiment_id": "exp_002",
+    "producing_commit_sha": "fced9a79ae3e06af69e06d319ee316e77fcce98a",
+    "evaluation_main_sha": "d843c2b93382c21baf99b7c9105e910621e8a299",
+    "baseline_primary": 0.603871007132627,
+    "candidate_primary": 0.6032604702292279,
+    "primary_delta": -0.0006105369033990726,
+    "minimum_improvement": 0.002,
+    "success_rule": "candidate_primary - baseline_primary > 0.002",
+    "success_rule_pass": false,
+    "candidate_primary_threshold": 0.605871007132627,
+    "candidate_threshold_pass": false,
+    "retained_champion_experiment_id": "exp_001",
+    "champion_config_path": "configs/approved/exp_001.json",
+    "formal_run_authorization_consumed": true,
+    "final_approval_created": false,
+    "pr_25_evidence_used": false,
+    "test_access": false,
+    "evidence": "coordination/inbox/A/exp_002_cycle_decision_20260831.md"
+  },
+  "formal_decision_artifacts": {
+    "current_experiment": "coordination/current_experiment.json",
+    "experiment_history": "coordination/experiment_history.jsonl",
+    "latest_metrics": "coordination/results/latest_metrics.json",
+    "iteration_spec": "coordination/iterations/exp_002/experiment_spec.json",
+    "approved_config": "configs/approved/exp_001.json",
+    "e_evaluation": "coordination/results/exp_002_evaluation.json",
+    "recorded_at_utc": "2026-08-31T03:20:22Z"
+  },
+  "state_archives": {
+    "exp_001": "coordination/iterations/exp_001/state_archive.json",
+    "exp_002": "coordination/iterations/exp_002/state_archive.json"
+  },
+  "github_branch_protection": {
+    "status": "TEMPORARY_CHECKS_ONLY_PR_GATE_APPROVED",
+    "verification": "GitHub rulesets API returned 403: upgrade to GitHub Pro or make this repository public",
+    "repository_visibility_change_authorized": false,
+    "manual_gate_approved_at_utc": "2026-08-29T17:00:38Z",
+    "manual_gate_conditions": [
+      "all four listed Actions checks pass on the PR head",
+      "the PR is conflict-free and reviewed by the acting Codex integration agent; no separate human review is required",
+      "protected-file changes, test access, leakage, and unrecorded ownership conflicts still require human escalation",
+      "direct pushes to main are forbidden",
+      "force pushes to main are forbidden"
+    ],
+    "human_review_clause_superseded_at_utc": "2026-08-30T11:32:38Z",
+    "manual_gate_expires_when": "the repository supports and enables the four required checks",
+    "required_checks": [
+      "protected-files / verify-protected-files",
+      "unit-tests / tests",
+      "prediction-contract / prediction-contract",
+      "repository-contracts / contracts"
+    ]
+  },
+  "last_completed_iteration": "exp_002",
+  "consecutive_no_improve": 1
+}

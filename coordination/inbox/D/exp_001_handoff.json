@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "contract_type": "handoff",
+  "experiment_id": "exp_001",
+  "approved_against_commit_sha": "5dd9460d5904b3bf69627b005ebe4ebeb67bafe9",
+  "from_role": "A",
+  "to_role": "D",
+  "status": "COMPLETED_SETUP_READY",
+  "single_change": "replace pointwise binary cross-entropy with same-user BPR",
+  "required_output": [
+    "confirm FactorizationMachine construction parameters embedding_dim and seed",
+    "confirm pointwise BCE and same-user BPR training APIs already present",
+    "confirm checkpoint state and restore contract",
+    "confirm pair count, eligible users, total users, and user coverage outputs",
+    "report only an actual contract gap; do not reimplement existing model/training code",
+    "do not modify the official evaluator"
+  ],
+  "configuration": "configs/candidates/bpr_fm.json",
+  "completion_evidence": {
+    "path": "coordination/inbox/D/setup_result.md",
+    "pr_number": 14,
+    "pr_status": "MERGED",
+    "pr_head_sha": "e12e9c7cf8f5c3cec1a7f5efdbbdddf271f667f9",
+    "merge_sha": "7b8a17044e481430273fd594e8487f01a1b4daf5",
+    "status": "SETUP_READY",
+    "test_access": false,
+    "real_training_performed": false
+  },
+  "next_action": "no D code change is requested for exp_001; wait for a new A cycle handoff or a concrete model-training contract gap",
+  "experiment_spec": "experiments/exp_001.json"
+}

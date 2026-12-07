@@ -1,5 +1,6 @@
 # Data and generated artifacts
-data/
+/data/
+!src/data/
 artifacts/
 checkpoints/
 predictions/

@@ -170,14 +170,32 @@ To verify environment, dataset, credentials, and `exp_003` (`same_user_infonce`,
 python3 tools/env_readiness.py
 ```
 
+## Installation & layered dependencies
+
+Core governance, NumPy models (`factorization_machine`, `neural_fm`), and the Control
+Tower Workbench require only `numpy` (see `pyproject.toml` and `requirements.txt`):
+
+```bash
+pip install -e .                  # lightweight core (numpy only)
+pip install -e ".[ml]"            # optional LightGBM + PyTorch DeepFM plugins
+pip install -e ".[cloud]"         # optional boto3 for S3ArtifactStore
+pip install -e ".[dev]"           # pytest + ruff
+```
+
 ## Technology
 
-- Python and NumPy for data, factorization machines, BPR training, and metrics;
-- Codex CLI for role-scoped asynchronous agent execution;
-- Git and GitHub pull requests for provenance and human-visible integration;
-- GitHub Actions for protected-file, unit-test, prediction, and repository checks;
-- JSON/JSONL contracts for experiment state and memory;
-- SHA-256 manifests for protected source and immutable artifact handoffs.
+- Python and NumPy for sparse Adam FM, Neural FM, same-user BPR / Listwise InfoNCE,
+  cosine LR decay, and strictly causal rolling date-window features;
+- Optional zero-overhead ML plugins (`lightgbm_ranker`, `torch_deepfm`) via `src/models/plugins.py`;
+- Pluggable multi-agent backends (`codex`, `claude`, `gemini`, `http_api`) with per-role
+  routing (`--role-backends A=claude,B=codex,E=gemini`);
+- Pluggable SHA-256 verified `ArtifactStore` (`file://`, `s3://`, `gh-release://`) wired
+  into `--action handoff --artifact-store-uri ...` and `--action artifact-pull`;
+- Declarative `governance/task_contract.json` & `TaskAdapter` registry for non-KuaiRand reuse;
+- Local stdlib Interactive Control Tower Workbench (`tools/control_tower.py --serve`) with
+  origin/body-size hardening, live readiness checks, and offline HTML export;
+- GitHub Branch Protection + 4 required GitHub Actions checks (`verify-protected-files`,
+  `tests`, `prediction-contract`, `contracts`).
 
 ## Repository map
 
@@ -207,23 +225,26 @@ contracts on every proposed integration.
 ## Current limitations
 
 - Continuous orchestration is bounded and state-driven. It stops for unresolved
-  role/PR/CI failures, cross-host artifact transfer, authorization changes, and policy
-  limits, then resumes only after the external condition is resolved.
+  role/PR/CI failures, authorization changes, and policy limits, then resumes only after
+  the external condition is resolved.
 - Automatic public-valid is limited to experiments and budgets that A explicitly
   records in a bounded campaign authorization; one-step execution still requires the
   operator flag.
-- Same-host artifacts use a re-verified read-only hash manifest; cross-host execution
-  still needs a private artifact service or human transfer.
-- Hidden-test submission/upload is intentionally outside the agent cycle.
-- KuaiRand is required for formal reproduction, though not for the synthetic/read-only
-  demo.
+- Cross-host artifact sync (`s3://` or `gh-release://`) requires operator credentials
+  (`boto3`/`aws` CLI or `gh` CLI); same-host `file://` stores work out of the box.
+- Hidden-test submission/upload is intentionally outside the agent cycle (`test_access=false`).
+- Real KuaiRand-Pure CSVs in `data/` are required for formal `exp_003+` reproduction,
+  though not for synthetic multi-seed sandbox or Control Tower demos.
 
 ## Roadmap
 
-1. Add managed notification and cross-host artifact-transfer services.
-2. Broaden policy-based public-valid authorization while preserving A-defined bounds.
-3. Connect the existing label-free final-submission freeze to organizer upload.
-4. Add a managed artifact store while preserving immutable hashes and role isolation.
+1. Execute real-data multi-seed `exp_003` (`same_user_infonce` under `config_only` fast-track)
+   via `python3 tools/run_experiment.py --experiment-spec experiments/exp_003.json --config configs/candidates/infonce_fm.json --data-dir data --output-dir artifacts/exp_003 --seeds 0,1,2 --mode valid-only`.
+2. Benchmark `neural_fm`, `lightgbm_ranker`, `torch_deepfm`, and causal rolling features
+   on real KuaiRand validation data.
+3. Connect the existing label-free final-submission freeze to organizer upload after
+   explicit human final approval.
+4. Add additional domain `TaskAdapter` implementations alongside `TabularBinaryAUCAdapter`.
 
 ## Why it matters
 

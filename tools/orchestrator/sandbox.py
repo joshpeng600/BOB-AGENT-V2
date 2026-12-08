@@ -29,38 +29,50 @@ from tools.orchestrator.governance import (
     validate_governance_tier,
 )
 from tools.orchestrator.io_utils import load_json, sha256_file, utc_now, write_json
+from tools.orchestrator.task_plugin import TaskAdapter, get_task_adapter, load_task_contract
 from tools.orchestrator.telemetry import record_step_telemetry
+
+
+def _resolve_task_adapter(repo: Path) -> tuple[str, TaskAdapter, tuple[str, ...]]:
+    """Resolve the active TaskAdapter and prediction schema from governance/task_contract.json."""
+    contract_path = repo / "governance" / "task_contract.json"
+    if contract_path.is_file():
+        contract = load_task_contract(repo)
+        return contract.task_id, get_task_adapter(contract.task_id), contract.prediction_columns
+    adapter = get_task_adapter("kuairand_within_user_ranking")
+    return adapter.adapter_id, adapter, ("row_id", "user_id", "video_id", "score")
 
 
 def _evaluate_frozen_predictions(
     prediction_csv: Path,
     valid_rows: list[Any],
+    *,
+    adapter: TaskAdapter | None = None,
+    prediction_columns: Sequence[str] = ("row_id", "user_id", "video_id", "score"),
 ) -> dict[str, float]:
-    """Independent Role-E evaluation against protected starter.evaluate on valid split only."""
-    starter_evaluate = importlib.import_module("starter.evaluate")
+    """Independent Role-E evaluation via the active TaskAdapter on valid split only."""
+    active_adapter = adapter or get_task_adapter("kuairand_within_user_ranking")
+    expected_columns = list(prediction_columns)
     scores: list[float] = []
     with prediction_csv.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
-        if reader.fieldnames != ["row_id", "user_id", "video_id", "score"]:
+        if reader.fieldnames != expected_columns:
             raise CycleError(f"invalid prediction header in {prediction_csv}")
         for expected_idx, row in enumerate(reader):
             if int(row["row_id"]) != expected_idx:
                 raise CycleError(f"row_id misalignment at {expected_idx}")
             official = valid_rows[expected_idx]
-            if row["user_id"] != str(official[1]) or row["video_id"] != str(official[2]):
+            if (
+                expected_columns == ["row_id", "user_id", "video_id", "score"]
+                and (row["user_id"] != str(official[1]) or row["video_id"] != str(official[2]))
+            ):
                 raise CycleError(f"user/video identity mismatch at row {expected_idx}")
             scores.append(float(row["score"]))
     if len(scores) != len(valid_rows):
         raise CycleError(
             f"prediction row count {len(scores)} does not match valid split {len(valid_rows)}"
         )
-    users = [row[1] for row in valid_rows]
-    labels = [row[6] for row in valid_rows]
-    raw_metrics = starter_evaluate.evaluate(users, labels, scores)
-    return {
-        key: float(val.item() if hasattr(val, "item") else val)
-        for key, val in raw_metrics.items()
-    }
+    return active_adapter.evaluate_validation(valid_rows, scores)
 
 
 def _config_with_seed(config: dict[str, Any], seed: int) -> dict[str, Any]:
@@ -189,12 +201,10 @@ def run_local_sandbox_cycle(
     )
     verify_handoff_manifest(handoff_manifest, expected_recipient="E")
 
-    # 5. Independent Role E evaluation on frozen valid predictions only
+    # 5. Independent Role E evaluation via active TaskAdapter on frozen valid predictions only
     t_e = time.monotonic()
-    starter_data = importlib.import_module("starter.data")
-    splits = starter_data.load(str(data_dir))
-    if splits.get("test"):
-        raise CycleError("sandbox data unexpectedly contained held-out test rows")
+    task_id, task_adapter, prediction_columns = _resolve_task_adapter(repo)
+    splits = task_adapter.load_development_splits(data_dir)
     valid_rows = splits["valid"]
 
     per_seed_eval: list[dict[str, Any]] = []
@@ -207,7 +217,12 @@ def run_local_sandbox_cycle(
                 raise CycleError(
                     f"seed {current_seed} {variant} prediction hash changed before E evaluation"
                 )
-            seed_metrics[variant] = _evaluate_frozen_predictions(pred_path, valid_rows)
+            seed_metrics[variant] = _evaluate_frozen_predictions(
+                pred_path,
+                valid_rows,
+                adapter=task_adapter,
+                prediction_columns=prediction_columns,
+            )
         eval_metrics_by_seed[current_seed] = seed_metrics
         per_seed_eval.append(
             {
@@ -254,6 +269,7 @@ def run_local_sandbox_cycle(
     summary = {
         "schema_version": 2,
         "mode": "local_sandbox_synthetic" if synthetic_smoke else "local_sandbox_valid_only",
+        "task_id": task_id,
         "experiment_id": experiment_id,
         "governance_tier": tier,
         "decided_at_utc": utc_now(),

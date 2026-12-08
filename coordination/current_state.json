@@ -78,19 +78,23 @@
     "exp_002": "coordination/iterations/exp_002/state_archive.json"
   },
   "github_branch_protection": {
-    "status": "TEMPORARY_CHECKS_ONLY_PR_GATE_APPROVED",
-    "verification": "GitHub rulesets API returned 403: upgrade to GitHub Pro or make this repository public",
-    "repository_visibility_change_authorized": false,
-    "manual_gate_approved_at_utc": "2026-08-29T17:00:38Z",
-    "manual_gate_conditions": [
-      "all four listed Actions checks pass on the PR head",
-      "the PR is conflict-free and reviewed by the acting Codex integration agent; no separate human review is required",
-      "protected-file changes, test access, leakage, and unrecorded ownership conflicts still require human escalation",
-      "direct pushes to main are forbidden",
-      "force pushes to main are forbidden"
-    ],
-    "human_review_clause_superseded_at_utc": "2026-08-30T11:32:38Z",
-    "manual_gate_expires_when": "the repository supports and enables the four required checks",
+    "status": "ENFORCED_ON_PUBLIC_REPO",
+    "branch": "main",
+    "enforce_admins": true,
+    "allow_force_pushes": false,
+    "allow_deletions": false,
+    "required_pull_request_reviews": {
+      "required_approving_review_count": 0
+    },
+    "required_status_checks": {
+      "strict": true,
+      "contexts": [
+        "verify-protected-files",
+        "tests",
+        "prediction-contract",
+        "contracts"
+      ]
+    },
     "required_checks": [
       "protected-files / verify-protected-files",
       "unit-tests / tests",

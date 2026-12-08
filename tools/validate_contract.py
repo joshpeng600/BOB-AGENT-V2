@@ -568,8 +568,16 @@ def validate_approved_run_semantics(
     configured_seed = training.get("seed")
     if isinstance(configured_seed, bool) or not isinstance(configured_seed, int):
         raise ValidationError("approved config training.seed must be an integer")
-    if document.get("seed") != configured_seed:
-        raise ValidationError("manifest seed does not match approved config training.seed")
+    allowed_seeds = {configured_seed}
+    spec_seeds = spec.get("seeds")
+    if isinstance(spec_seeds, list):
+        for entry in spec_seeds:
+            if not isinstance(entry, bool) and isinstance(entry, int):
+                allowed_seeds.add(entry)
+    if document.get("seed") not in allowed_seeds:
+        raise ValidationError(
+            "manifest seed does not match approved config training.seed or approved spec seeds"
+        )
     if document.get("mode") != "valid-only":
         raise ValidationError("completed approved evidence must use valid-only mode")
 

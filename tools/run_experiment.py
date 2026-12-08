@@ -422,8 +422,13 @@ def _settings(
         raise ValidationError(f"unsupported objective: {objective_name!r}")
 
     configured_seed = int(training.get("seed", 0))
+    allowed_seeds = {configured_seed}
+    if isinstance(spec, dict) and isinstance(spec.get("seeds"), list):
+        for entry in spec["seeds"]:
+            if not isinstance(entry, bool) and isinstance(entry, int):
+                allowed_seeds.add(entry)
     effective_seed = configured_seed if seed is None else int(seed)
-    if seed is not None and effective_seed != configured_seed:
+    if seed is not None and effective_seed not in allowed_seeds:
         raise ValidationError(
             f"CLI seed {effective_seed} does not match approved training.seed {configured_seed}"
         )
@@ -906,7 +911,8 @@ def execute(
     else:
         spec, config, variant = approved_inputs
     settings = _settings(
-        config, seed=seed, max_batches=max_batches, synthetic_smoke=synthetic_smoke
+        config, seed=seed, max_batches=max_batches, synthetic_smoke=synthetic_smoke,
+        spec=spec,
     )
     validate_approved_run_semantics(
         {
@@ -972,24 +978,50 @@ def _recorded_command(args: argparse.Namespace, repo_root: Path) -> str:
     return shlex.join(parts)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a train/valid-only experiment safely.")
     parser.add_argument("--experiment-spec", required=True, type=Path)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--seeds",
+        help="optional comma-separated seeds for multi-seed execution, for example 0,1,2",
+    )
     parser.add_argument("--max-batches", type=int)
     parser.add_argument(
         "--synthetic-smoke", action="store_true",
         help="run an explicitly bounded synthetic-only smoke; never formal evidence",
     )
     parser.add_argument("--mode", choices=("valid-only",), default="valid-only")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def _parse_seed_list(raw: str | None, fallback_seed: int) -> list[int]:
+    if raw is None or not str(raw).strip():
+        return [int(fallback_seed)]
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for token in str(raw).split(","):
+        piece = token.strip()
+        if not piece:
+            continue
+        try:
+            value = int(piece)
+        except ValueError as exc:
+            raise ValidationError(f"invalid seed in --seeds: {piece!r}") from exc
+        if value < 0:
+            raise ValidationError(f"seed must be non-negative: {value}")
+        if value not in seen:
+            seen.add(value)
+            parsed.append(value)
+    if not parsed:
+        raise ValidationError("--seeds must include at least one non-negative integer")
+    return parsed
+
+
+def _run_single_seed(args: argparse.Namespace) -> tuple[int, dict[str, Any], Path]:
     started_at, repo_root = _now(), Path(__file__).resolve().parents[1]
     commit_sha, worktree_clean = _git_state(repo_root)
     raw_spec: Any = None
@@ -1065,7 +1097,7 @@ def main() -> int:
         manifest["config_input_hash"] = config_input_hash
         preview_settings = _settings(
             config, seed=args.seed, max_batches=args.max_batches,
-            synthetic_smoke=args.synthetic_smoke,
+            synthetic_smoke=args.synthetic_smoke, spec=spec,
         )
         manifest["objective"] = preview_settings["objective"]
         manifest["max_batches"] = preview_settings["max_batches"]
@@ -1192,7 +1224,7 @@ def main() -> int:
         print("RUN_EXPERIMENT=FAIL", file=sys.stderr)
         print(f"ERROR={manifest.get('error', 'unknown error')}", file=sys.stderr)
         print(f"EVIDENCE_DIR={output_dir}", file=sys.stderr)
-        return 1
+        return 1, manifest, output_dir
     if args.synthetic_smoke:
         print(f"SYNTHETIC_ROWS={manifest['metrics'].get('rows', 'unknown')}")
         print("SYNTHETIC_SMOKE=PASS")
@@ -1201,6 +1233,82 @@ def main() -> int:
         print(f"VALID_PRIMARY={manifest['metrics']['primary']:.6f}")
     print(f"RUN_ID={manifest['run_id']}")
     print("RUN_EXPERIMENT=PASS")
+    return 0, manifest, output_dir
+
+
+def _metric_stats(values: Sequence[float]) -> dict[str, float]:
+    nums = [float(v) for v in values]
+    mean_val = sum(nums) / len(nums)
+    variance = sum((v - mean_val) ** 2 for v in nums) / len(nums)
+    return {
+        "mean": mean_val,
+        "std": math.sqrt(variance),
+        "min": min(nums),
+        "max": max(nums),
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not args.seeds:
+        code, _manifest, _out_dir = _run_single_seed(args)
+        return code
+
+    try:
+        seeds = _parse_seed_list(args.seeds, args.seed)
+    except ValidationError as exc:
+        print("RUN_EXPERIMENT=FAIL", file=sys.stderr)
+        print(f"ERROR={exc}", file=sys.stderr)
+        return 1
+
+    root_output = args.output_dir.resolve()
+    root_output.mkdir(parents=True, exist_ok=True)
+    per_seed: list[dict[str, Any]] = []
+    for seed in seeds:
+        seed_args = argparse.Namespace(**vars(args))
+        seed_args.seed = seed
+        seed_args.seeds = None
+        seed_args.output_dir = root_output / f"seed_{seed}"
+        code, manifest, out_dir = _run_single_seed(seed_args)
+        if code != 0:
+            return code
+        per_seed.append(
+            {
+                "seed": seed,
+                "run_id": manifest["run_id"],
+                "output_dir": str(out_dir),
+                "status": manifest["status"],
+                "metrics": manifest.get("metrics", {}),
+                "prediction_hash": manifest.get("prediction_hash"),
+                "checkpoint_hash": manifest.get("checkpoint_hash"),
+            }
+        )
+
+    primaries = [float(row["metrics"]["primary"]) for row in per_seed]
+    gaucs = [float(row["metrics"]["GAUC"]) for row in per_seed]
+    ndcgs = [float(row["metrics"]["nDCG@5"]) for row in per_seed]
+    summary = {
+        "schema_version": 1,
+        "experiment_id": manifest["experiment_id"],
+        "run_variant": manifest.get("run_variant"),
+        "objective": manifest.get("objective"),
+        "mode": args.mode,
+        "evidence_tier": "synthetic_only" if args.synthetic_smoke else "formal_valid",
+        "seeds": seeds,
+        "seed_count": len(seeds),
+        "primary": _metric_stats(primaries),
+        "GAUC": _metric_stats(gaucs),
+        "nDCG@5": _metric_stats(ndcgs),
+        "per_seed": per_seed,
+        "test_access": False,
+        "generated_at_utc": _now(),
+    }
+    summary_path = root_output / "multi_seed_summary.json"
+    write_json(summary_path, summary)
+    print(f"MULTI_SEED_PRIMARY_MEAN={summary['primary']['mean']:.6f}")
+    print(f"MULTI_SEED_PRIMARY_STD={summary['primary']['std']:.6f}")
+    print(f"MULTI_SEED_SUMMARY={summary_path}")
+    print("RUN_EXPERIMENT_MULTI_SEED=PASS")
     return 0
 
 

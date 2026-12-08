@@ -938,7 +938,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--experiment", help="target experiment, for example exp_010")
     parser.add_argument(
         "--action",
-        choices=("status", "step", "run", "watch-pr", "handoff", "report", "sandbox-run"),
+        choices=(
+            "status",
+            "step",
+            "run",
+            "watch-pr",
+            "handoff",
+            "artifact-pull",
+            "report",
+            "sandbox-run",
+        ),
         default="status",
     )
     parser.add_argument("--execute", action="store_true", help="actually invoke Codex")
@@ -962,6 +971,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--poll-seconds", type=int, default=20)
     parser.add_argument("--recipient", choices=ROLES)
     parser.add_argument("--artifact-path", action="append", default=[])
+    parser.add_argument(
+        "--artifact-store-uri",
+        help=(
+            "optional immutable ArtifactStore URI or local path "
+            "(file://..., s3://bucket/prefix, gh-release://owner/repo)"
+        ),
+    )
+    parser.add_argument(
+        "--package-ref",
+        type=Path,
+        help="path to published artifact package reference JSON for --action artifact-pull",
+    )
+    parser.add_argument(
+        "--artifact-dest",
+        type=Path,
+        help="destination directory for --action artifact-pull",
+    )
     parser.add_argument("--resume-session")
     parser.add_argument("--worktree-root", type=Path)
     parser.add_argument("--runtime-root", type=Path)
@@ -1083,13 +1109,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.action == "handoff":
             if not args.recipient or not args.artifact_path:
                 raise CycleError("handoff requires --recipient and --artifact-path")
+            artifact_paths = [Path(path) for path in args.artifact_path]
             manifest = create_handoff_manifest(
                 runtime,
                 experiment_id=target,
                 recipient=args.recipient,
-                artifact_paths=[Path(path) for path in args.artifact_path],
+                artifact_paths=artifact_paths,
             )
+            if args.artifact_store_uri:
+                store = create_artifact_store(args.artifact_store_uri)
+                package_ref = store.publish(
+                    experiment_id=target,
+                    artifact_paths=artifact_paths,
+                )
+                ref_path = runtime / "artifact_package_ref.json"
+                write_json(ref_path, package_ref)
+                print(
+                    f"STATUS=ARTIFACT_STORE_PUBLISHED\n"
+                    f"HANDOFF_MANIFEST={manifest}\n"
+                    f"ARTIFACT_STORE_BACKEND={package_ref['backend']}\n"
+                    f"ARTIFACT_PACKAGE_REF={ref_path}"
+                )
+                return 0
             print(f"STATUS=MANUAL_TRANSFER_REQUIRED\nHANDOFF_MANIFEST={manifest}")
+            return 0
+
+        if args.action == "artifact-pull":
+            if not args.artifact_store_uri or not args.package_ref or not args.artifact_dest:
+                raise CycleError(
+                    "artifact-pull requires --artifact-store-uri, --package-ref, and --artifact-dest"
+                )
+            package_ref = load_json(args.package_ref.resolve())
+            store = create_artifact_store(args.artifact_store_uri)
+            extracted = store.fetch(package_ref, args.artifact_dest.resolve())
+            print(
+                json.dumps(
+                    {
+                        "status": "ARTIFACT_STORE_VERIFIED",
+                        "backend": store.backend_name,
+                        "experiment_id": package_ref.get("experiment_id"),
+                        "destination": str(extracted),
+                        "test_access": False,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
             return 0
 
         if args.action == "watch-pr":
@@ -1161,6 +1226,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 artifact_paths=large_paths,
             )
             print(f"MANUAL_TRANSFER_MANIFEST={manifest}")
+            if args.artifact_store_uri:
+                store = create_artifact_store(args.artifact_store_uri)
+                package_ref = store.publish(
+                    experiment_id=target,
+                    artifact_paths=large_paths,
+                )
+                ref_path = runtime / "artifact_package_ref.json"
+                write_json(ref_path, package_ref)
+                print(f"ARTIFACT_PACKAGE_REF={ref_path}")
         pr_number = parse_pr_number(result.get("pr_url"))
         if args.wait_pr and pr_number:
             pr_tier = effective_pr_governance_tier(

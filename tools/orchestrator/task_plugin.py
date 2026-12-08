@@ -215,3 +215,7 @@ def get_task_adapter(adapter_id: str) -> TaskAdapter:
 
 register_task_adapter(KuaiRandRankingAdapter())
 register_task_adapter(TabularBinaryAUCAdapter())
+try:  # Optional vertical plugin (requires numpy)
+    importlib.import_module("src.quant.adapter")
+except ImportError:  # pragma: no cover - stdlib-only environment
+    pass

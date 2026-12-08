@@ -245,6 +245,59 @@
     </div>
   </section>
 
+  <section class="card" id="quant-section" style="display:none;">
+    <div class="card-head">
+      <h2>BOB-Quant: Anti-Leakage Cross-Sectional Alpha Research</h2>
+      <span class="hint" id="quant-subtitle"></span>
+    </div>
+    <div class="kpi-grid" id="quant-kpis" style="margin-bottom:14px;"></div>
+    <div class="grid-2" style="margin-bottom:14px;">
+      <div>
+        <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">
+          Walk-Forward Out-of-Sample Equity Curve (Champion solid green vs Baseline dashed slate, net of 10 bps cost)
+        </div>
+        <div class="chart-box" id="quant-equity-chart"></div>
+      </div>
+      <div>
+        <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">
+          Walk-Forward 3-Fold Out-of-Sample Breakdown (Champion vs Baseline)
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Fold</th>
+              <th>OOS Window</th>
+              <th class="num">Base Sharpe</th>
+              <th class="num">Champ Sharpe</th>
+              <th class="num">Champ IC</th>
+              <th class="num">Champ MDD</th>
+            </tr>
+          </thead>
+          <tbody id="quant-folds-table"></tbody>
+        </table>
+      </div>
+    </div>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Experiment</th>
+            <th>Decision</th>
+            <th>Canary</th>
+            <th>Single Change / Hypothesis</th>
+            <th class="num">Net Sharpe</th>
+            <th class="num">&Delta;Sharpe</th>
+            <th class="num">RankIC</th>
+            <th class="num">MDD</th>
+            <th class="num">Turnover</th>
+            <th class="num">Wall (s)</th>
+          </tr>
+        </thead>
+        <tbody id="quant-exp-table"></tbody>
+      </table>
+    </div>
+  </section>
+
   <section class="card">
     <div class="card-head">
       <h2>Platform Plugins &amp; Task Contract</h2>
@@ -695,12 +748,125 @@ async function triggerSandboxRun() {
   }
 }
 
+function renderQuant() {
+  const sec = document.getElementById("quant-section");
+  const q = DATA.quant || {};
+  if (!sec || !q.available || !q.summary) {
+    if (sec) sec.style.display = "none";
+    return;
+  }
+  sec.style.display = "block";
+  const s = q.summary;
+  const champ = s.champion || {};
+  const base = s.baseline || {};
+  document.getElementById("quant-subtitle").textContent =
+    `${s.data_source || "quant"} · T+${s.execution_lag_days || 1} · ${s.transaction_cost_bps || 10} bps · Canary Blocked=${s.canary_blocked_count || 0} · Manual Interventions=${s.manual_interventions || 0} · TEST_ACCESS=FALSE`;
+
+  const delta = Number(champ.net_sharpe_vs_baseline || 0);
+  document.getElementById("quant-kpis").innerHTML = [
+    {
+      label: "Quant Champion (OOS Net Sharpe)",
+      value: `${Number(champ.net_sharpe || 0).toFixed(3)}`,
+      sub: `${champ.experiment_id || ""} (${champ.name || ""}) · ${delta >= 0 ? "+" : ""}${delta.toFixed(3)} vs base`,
+    },
+    {
+      label: "OOS RankIC / ICIR",
+      value: `${Number(champ.rank_ic || 0) >= 0 ? "+" : ""}${Number(champ.rank_ic || 0).toFixed(4)}`,
+      sub: `ICIR ${Number(champ.icir || 0).toFixed(3)} · Base RankIC ${Number(base.rank_ic || 0).toFixed(4)}`,
+    },
+    {
+      label: "OOS Max Drawdown",
+      value: `${(Number(champ.max_drawdown || 0) * 100).toFixed(2)}%`,
+      sub: `Reduced from baseline ${(Number(base.max_drawdown || 0) * 100).toFixed(2)}%`,
+    },
+    {
+      label: "Daily Turnover & Canary",
+      value: `${(Number(champ.daily_turnover || 0) * 100).toFixed(1)}%/d`,
+      sub: `Base ${(Number(base.daily_turnover || 0) * 100).toFixed(1)}%/d · ${s.canary_blocked_count || 0} leaky factor blocked`,
+    },
+  ].map(c => `
+    <div class="kpi">
+      <div class="kpi-label">${esc(c.label)}</div>
+      <div class="kpi-val">${esc(c.value)}</div>
+      <div class="kpi-sub">${esc(c.sub)}</div>
+    </div>
+  `).join("");
+
+  // Equity curve SVG
+  const cCurve = champ.equity_curve || [];
+  const bCurve = base.equity_curve || [];
+  const chartBox = document.getElementById("quant-equity-chart");
+  if (cCurve.length >= 2) {
+    const W = 540, H = 200, padL = 48, padR = 16, padT = 16, padB = 28;
+    const allVals = cCurve.map(p => p.nav).concat(bCurve.map(p => p.nav), [1.0]);
+    const minV = Math.min(...allVals) - 0.02;
+    const maxV = Math.max(...allVals) + 0.02;
+    const sx = i => padL + (i / Math.max(1, cCurve.length - 1)) * (W - padL - padR);
+    const sy = v => padT + (1 - (v - minV) / Math.max(1e-6, maxV - minV)) * (H - padT - padB);
+    const pathOf = arr => arr.map((p, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${sy(p.nav).toFixed(1)}`).join(" ");
+    const y10 = sy(1.0);
+    chartBox.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
+        <line x1="${padL}" y1="${y10.toFixed(1)}" x2="${W - padR}" y2="${y10.toFixed(1)}" stroke="#30363d" stroke-dasharray="3,3" />
+        <text x="${padL - 6}" y="${(y10 + 4).toFixed(1)}" fill="#8b949e" font-size="10" text-anchor="end">1.00</text>
+        <text x="${padL - 6}" y="${(padT + 8).toFixed(1)}" fill="#8b949e" font-size="10" text-anchor="end">${maxV.toFixed(2)}</text>
+        <text x="${padL - 6}" y="${(H - padB).toFixed(1)}" fill="#8b949e" font-size="10" text-anchor="end">${minV.toFixed(2)}</text>
+        ${bCurve.length >= 2 ? `<path d="${pathOf(bCurve)}" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4,4" />` : ""}
+        <path d="${pathOf(cCurve)}" fill="none" stroke="#3fb950" stroke-width="2.2" />
+        <text x="${padL}" y="${H - 8}" fill="#8b949e" font-size="10">${esc(cCurve[0].date)}</text>
+        <text x="${W - padR}" y="${H - 8}" fill="#8b949e" font-size="10" text-anchor="end">${esc(cCurve[cCurve.length - 1].date)}</text>
+      </svg>
+    `;
+  } else {
+    chartBox.innerHTML = '<div class="empty">No equity curve available.</div>';
+  }
+
+  // Per-fold table
+  const bFolds = base.per_fold || [];
+  const cFolds = champ.per_fold || [];
+  document.getElementById("quant-folds-table").innerHTML = cFolds.map((cf, i) => {
+    const bf = bFolds[i] || {};
+    return `
+      <tr>
+        <td class="mono">Fold ${esc(cf.fold)}</td>
+        <td class="mono">${esc(cf.eval_start_date)} &rarr; ${esc(cf.eval_end_date)}</td>
+        <td class="num">${fmtNum(bf.net_sharpe, 3)}</td>
+        <td class="num ${cf.net_sharpe > (bf.net_sharpe || 0) ? "delta-pos" : "delta-neg"}">${fmtNum(cf.net_sharpe, 3)}</td>
+        <td class="num">${fmtNum(cf.rank_ic, 4)}</td>
+        <td class="num">${(Number(cf.max_drawdown || 0) * 100).toFixed(1)}%</td>
+      </tr>
+    `;
+  }).join("");
+
+  // Quant experiments leaderboard
+  document.getElementById("quant-exp-table").innerHTML = (s.experiments || []).map(e => {
+    const dec = String(e.decision || "");
+    const decCls = dec === "KEEP" ? "keep" : (dec === "BASELINE" ? "info" : "reject");
+    const canaryCls = e.canary_passed ? "accept" : "reject";
+    return `
+      <tr>
+        <td class="mono">${esc(e.experiment_id)}</td>
+        <td><span class="pill ${decCls}">${esc(dec)}</span></td>
+        <td><span class="pill ${canaryCls}">${e.canary_passed ? "PASS" : "LEAK BLOCKED"}</span></td>
+        <td><strong>${esc(e.name)}</strong><br/><span style="color:var(--muted);font-size:11px;">${esc(e.single_change)}</span></td>
+        <td class="num">${e.net_sharpe == null ? "BLOCKED" : fmtNum(e.net_sharpe, 3)}</td>
+        <td class="num ${e.net_sharpe_delta > 0 ? "delta-pos" : (e.net_sharpe_delta < 0 ? "delta-neg" : "")}">${e.net_sharpe_delta == null ? "—" : (e.net_sharpe_delta >= 0 ? "+" : "") + fmtNum(e.net_sharpe_delta, 3)}</td>
+        <td class="num">${e.rank_ic == null ? "—" : fmtNum(e.rank_ic, 4)}</td>
+        <td class="num">${e.max_drawdown == null ? "—" : (Number(e.max_drawdown) * 100).toFixed(1) + "%"}</td>
+        <td class="num">${e.daily_turnover == null ? "—" : (Number(e.daily_turnover) * 100).toFixed(1) + "%"}</td>
+        <td class="num">${fmtNum(e.wall_time_seconds, 2)}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
 function renderAll() {
   renderHeader();
   renderKpis();
   renderPipeline();
   renderChart();
   renderExperiments();
+  renderQuant();
   renderProtected();
   renderAudit();
   renderPlatform();

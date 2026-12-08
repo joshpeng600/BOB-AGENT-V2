@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "task_id": "quant_cross_sectional_alpha",
+  "display_name": "BOB-Quant Cross-Sectional Multi-Asset ETF Alpha",
+  "domain": "quantitative_finance",
+  "evaluation_split": "valid",
+  "allowed_development_splits": [
+    "train",
+    "valid"
+  ],
+  "splits": {
+    "train": [
+      "2018-01-01",
+      "2022-12-31"
+    ],
+    "valid": [
+      "2023-01-01",
+      "2024-06-30"
+    ],
+    "test": [
+      "2024-07-01",
+      "2025-12-31"
+    ]
+  },
+  "walk_forward_folds": 3,
+  "maximum_development_date": "2024-06-30",
+  "test_access_allowed": false,
+  "execution_lag_days": 1,
+  "transaction_cost_bps": 10.0,
+  "top_quantile": 0.25,
+  "market_neutral": true,
+  "metrics": [
+    "net_sharpe",
+    "rank_ic",
+    "icir",
+    "annual_return",
+    "max_drawdown",
+    "calmar",
+    "daily_turnover"
+  ],
+  "primary_metric": "net_sharpe",
+  "acceptance_gate": {
+    "min_sharpe_delta": 0.10,
+    "min_rank_ic": 0.0,
+    "max_drawdown_limit": 0.25,
+    "max_daily_turnover": 0.60,
+    "min_positive_folds": 2,
+    "require_canary_pass": true
+  },
+  "universe": [
+    "SPY",
+    "QQQ",
+    "IWM",
+    "DIA",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLB",
+    "XLRE",
+    "TLT",
+    "IEF",
+    "SHY",
+    "LQD",
+    "HYG",
+    "GLD",
+    "SLV",
+    "USO",
+    "EFA",
+    "EEM",
+    "VNQ"
+  ]
+}

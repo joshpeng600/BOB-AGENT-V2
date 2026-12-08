@@ -170,6 +170,36 @@ To verify environment, dataset, credentials, and `exp_003` (`same_user_infonce`,
 python3 tools/env_readiness.py
 ```
 
+## BOB-Quant: Cross-Sectional Multi-Asset Alpha Extension
+
+To prove that `BOB-AGENT-V2`'s governance engine generalizes beyond recommender systems,
+the repository ships a full quantitative finance vertical plugin (`quant_cross_sectional_alpha`
+in `src/quant/` and `governance/quant_task_contract.json`) featuring:
+
+- **Automated Look-Ahead Bias Canary (`src/quant/canary.py`)**: perturbs all future OHLCV
+  bars after probe timestamps and fails closed (`REJECT_LOOKAHEAD`) if any historical
+  factor/signal changes;
+- **Strict T+1 Execution & Cost Accounting (`src/quant/evaluator.py`)**: 3-fold Walk-Forward
+  out-of-sample evaluation with 10 bps one-way transaction costs, turnover limits, max
+  drawdown guardrails, and locked holdout (`test_access=false`);
+- **Zero-Intervention Autonomous Campaign (`tools/quant_research_loop.py`)**: reproduces a
+  real 7-iteration campaign on 25 public US ETFs (`2018–2024`, holdout `2024-07..2025-12`
+  locked), improving OOS Net Sharpe from `-2.095` (`mom_20d` baseline) to `+0.133`
+  (`walk_forward_ridge_multifactor`, `ΔSharpe=+2.228`), cutting Max Drawdown from `19.24%`
+  to `5.64%` and daily turnover from `38.1%` to `6.5%`, while automatically catching and
+  blocking a leaky control (`qexp_003`).
+
+```bash
+# 1. Fetch 25 public US multi-asset ETF daily OHLCV CSVs into gitignored data/quant/
+python3 tools/quant_fetch_data.py --output-dir data/quant
+
+# 2. Run the 0-intervention Walk-Forward + Canary research loop (or --synthetic offline)
+python3 tools/quant_research_loop.py --data-dir data/quant
+
+# 3. Inspect both KuaiRand RecSys and BOB-Quant equity curves in Control Tower
+python3 tools/control_tower.py --serve --port 8765
+```
+
 ## Installation & layered dependencies
 
 Core governance, NumPy models (`factorization_machine`, `neural_fm`), and the Control

@@ -129,6 +129,18 @@
   }
   .event-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .field input, .field select {
+    width: 100%; background: var(--panel-alt); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font-size: 12px; font-family: var(--mono);
+  }
+  pre.code-out {
+    background: #070b16; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; font-family: var(--mono); font-size: 12px; color: #bae6fd;
+    overflow-x: auto; max-height: 260px; white-space: pre-wrap; margin: 10px 0 0;
+  }
 </style>
 </head>
 <body>
@@ -230,6 +242,66 @@
         </thead>
         <tbody id="sandbox-table"></tbody>
       </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Platform Plugins &amp; Task Contract</h2>
+      <span class="hint" id="task-contract-hint"></span>
+    </div>
+    <div class="chip-row" id="platform-chips"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Interactive Operations Workbench</h2>
+      <div style="display:flex; gap:6px;">
+        <button class="btn active" id="wb-tab-auth" onclick="selectWorkbenchTab('auth')">Human Gate Authorization Builder</button>
+        <button class="btn" id="wb-tab-sandbox" onclick="selectWorkbenchTab('sandbox')">Local Multi-Seed Sandbox Launcher</button>
+      </div>
+    </div>
+
+    <div id="wb-panel-auth">
+      <div class="form-grid">
+        <div class="field">
+          <label>Experiment IDs (comma-separated)</label>
+          <input id="auth-exp-ids" value="exp_003,exp_004,exp_005" />
+        </div>
+        <div class="field">
+          <label>Max Completed Experiments</label>
+          <input id="auth-max-comp" type="number" min="1" value="3" />
+        </div>
+        <div class="field">
+          <label>Max Role Steps</label>
+          <input id="auth-max-steps" type="number" min="4" value="18" />
+        </div>
+        <div class="field">
+          <label>Allowed Governance Tiers</label>
+          <select id="auth-tiers">
+            <option value="standard,config_only">standard + config_only</option>
+            <option value="config_only">config_only (4-step fast-track only)</option>
+            <option value="standard">standard (7-step full only)</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn active" onclick="generateAuthSnippet()">Generate Authorization &amp; Audit JSON</button>
+      <pre class="code-out" id="auth-output">Click "Generate Authorization &amp; Audit JSON" to preview a validated bounded_campaign_authorization block (test_access=false).</pre>
+    </div>
+
+    <div id="wb-panel-sandbox" style="display:none;">
+      <div class="form-grid">
+        <div class="field"><label>Experiment Spec</label><select id="sb-spec"></select></div>
+        <div class="field"><label>Baseline Config</label><select id="sb-base"></select></div>
+        <div class="field"><label>Candidate Config</label><select id="sb-cand"></select></div>
+        <div class="field"><label>Seeds (multi-seed)</label><input id="sb-seeds" value="0,1,2" /></div>
+        <div class="field"><label>Max Batches (synthetic cap)</label><input id="sb-batches" type="number" min="1" max="50" value="1" /></div>
+        <div class="field"><label>Private Dev Data Directory</label><input id="sb-data-dir" placeholder="/path/to/dev_data" /></div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn active" id="sb-run-btn" onclick="triggerSandboxRun()">Run Bounded Sandbox / Build CLI Command</button>
+      </div>
+      <pre class="code-out" id="sb-output">Select spec/configs and seeds to launch a governed local A -> B -> E -> A sandbox cycle.</pre>
     </div>
   </section>
 </div>
@@ -482,6 +554,140 @@ function renderAudit() {
   `).join("") || '<div class="empty">No matching audit records.</div>';
 }
 
+function renderPlatform() {
+  const tc = DATA.task_contract || {};
+  const pf = DATA.platform || {};
+  document.getElementById("task-contract-hint").textContent = tc.task_id
+    ? `${tc.display_name || tc.task_id} · ${tc.primary_definition || ""} · max_dev_date=${tc.maximum_development_date || "n/a"}`
+    : "No task_contract.json loaded";
+
+  const chips = [];
+  if (tc.task_id) chips.push(`<span class="badge info">TASK=${esc(tc.task_id)}</span>`);
+  Object.entries(pf.agent_backends || {}).forEach(([name, info]) => {
+    chips.push(`<span class="badge ${info.available ? "ok" : ""}">AGENT:${esc(name)}</span>`);
+  });
+  Object.entries(pf.artifact_stores || {}).forEach(([name, info]) => {
+    chips.push(`<span class="badge ${info.available ? "ok" : ""}">STORE:${esc(name)}</span>`);
+  });
+  (pf.ml_models || []).forEach(m => {
+    const opt = (pf.optional_ml_plugins || {})[m];
+    const ok = opt ? opt.available : true;
+    chips.push(`<span class="badge ${ok ? "ok" : "warn"}">MODEL:${esc(m)}</span>`);
+  });
+  document.getElementById("platform-chips").innerHTML = chips.join("");
+
+  const files = DATA.available_files || {};
+  const fillSelect = (id, items) => {
+    const el = document.getElementById(id);
+    if (!el || el.options.length > 0) return;
+    (items || []).forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p;
+      opt.textContent = p;
+      el.appendChild(opt);
+    });
+  };
+  fillSelect("sb-spec", files.experiment_specs);
+  fillSelect("sb-base", files.approved_configs);
+  fillSelect("sb-cand", files.candidate_configs);
+}
+
+function selectWorkbenchTab(tab) {
+  document.getElementById("wb-tab-auth").classList.toggle("active", tab === "auth");
+  document.getElementById("wb-tab-sandbox").classList.toggle("active", tab === "sandbox");
+  document.getElementById("wb-panel-auth").style.display = tab === "auth" ? "block" : "none";
+  document.getElementById("wb-panel-sandbox").style.display = tab === "sandbox" ? "block" : "none";
+}
+
+async function generateAuthSnippet() {
+  const payload = {
+    experiment_ids: document.getElementById("auth-exp-ids").value,
+    max_completed_experiments: Number(document.getElementById("auth-max-comp").value || 1),
+    max_role_steps: Number(document.getElementById("auth-max-steps").value || 10),
+    allowed_governance_tiers: document.getElementById("auth-tiers").value.split(","),
+  };
+  const out = document.getElementById("auth-output");
+  if (DATA.meta && DATA.meta.live_server) {
+    try {
+      const res = await fetch("/api/authorization-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      out.textContent = JSON.stringify(data, null, 2);
+      return;
+    } catch (err) {
+      out.textContent = "Server error: " + String(err);
+      return;
+    }
+  }
+  const expIds = payload.experiment_ids.split(",").map(s => s.trim()).filter(Boolean);
+  const block = {
+    bounded_campaign_authorization: {
+      status: "ALLOWED",
+      experiment_ids: expIds,
+      max_completed_experiments: payload.max_completed_experiments,
+      max_role_steps: payload.max_role_steps,
+      data_mode: "train_valid_only",
+      automatic_public_valid: true,
+      allowed_governance_tiers: payload.allowed_governance_tiers,
+      test_access: false,
+      final_approval_allowed: false,
+    },
+  };
+  out.textContent = JSON.stringify(block, null, 2);
+}
+
+async function triggerSandboxRun() {
+  const spec = document.getElementById("sb-spec").value;
+  const base = document.getElementById("sb-base").value;
+  const cand = document.getElementById("sb-cand").value;
+  const seeds = document.getElementById("sb-seeds").value || "0,1,2";
+  const batches = Number(document.getElementById("sb-batches").value || 1);
+  const dataDir = document.getElementById("sb-data-dir").value.trim();
+  const out = document.getElementById("sb-output");
+
+  const cliCmd = [
+    "python tools/run_agent_cycle.py --action sandbox-run",
+    `--experiment-spec ${spec}`,
+    `--baseline-config ${base}`,
+    `--candidate-config ${cand}`,
+    `--data-dir ${dataDir || "<DEV_DATA_DIR>"}`,
+    `--seeds ${seeds}`,
+    `--max-batches ${batches}`,
+  ].join(" ");
+
+  if (!(DATA.meta && DATA.meta.live_server)) {
+    out.textContent = "# Offline static snapshot mode — run this command locally:\n" + cliCmd;
+    return;
+  }
+  if (!dataDir) {
+    out.textContent = "Please provide Private Dev Data Directory to run live, or copy CLI:\n" + cliCmd;
+    return;
+  }
+  out.textContent = "Running governed local sandbox cycle...";
+  try {
+    const res = await fetch("/api/sandbox-run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        experiment_spec: spec,
+        baseline_config: base,
+        candidate_config: cand,
+        data_dir: dataDir,
+        seeds,
+        max_batches: batches,
+      }),
+    });
+    const data = await res.json();
+    out.textContent = JSON.stringify(data, null, 2);
+    if (res.ok) await refreshLive();
+  } catch (err) {
+    out.textContent = "Sandbox error: " + String(err);
+  }
+}
+
 function renderAll() {
   renderHeader();
   renderKpis();
@@ -490,6 +696,7 @@ function renderAll() {
   renderExperiments();
   renderProtected();
   renderAudit();
+  renderPlatform();
 }
 
 async function refreshLive() {

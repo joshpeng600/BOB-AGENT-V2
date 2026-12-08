@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "task_id": "kuairand_within_user_ranking",
+  "adapter": "kuairand_within_user_ranking",
+  "display_name": "KuaiRand-Pure Within-User Ranking",
+  "description": "Rank candidate videos within each user by long_view probability under a fixed chronological split.",
+  "ranking_scope": "within_user",
+  "label_column": "long_view",
+  "evaluation_split": "valid",
+  "test_access_allowed": false,
+  "primary_metric": "primary",
+  "primary_definition": "mean(GAUC,nDCG@5)",
+  "metrics": [
+    "GAUC",
+    "nDCG@5",
+    "primary"
+  ],
+  "splits": {
+    "train": {
+      "start_date": 20220408,
+      "end_date": 20220421
+    },
+    "valid": {
+      "start_date": 20220422,
+      "end_date": 20220428
+    },
+    "test": {
+      "start_date": 20220429,
+      "end_date": 20220508,
+      "hidden_external_only": true
+    }
+  },
+  "maximum_development_date": 20220428,
+  "required_static_files": [
+    "video_features_basic_pure.csv"
+  ],
+  "official_log_files": [
+    "log_standard_4_08_to_4_21_pure.csv",
+    "log_standard_4_22_to_5_08_pure.csv"
+  ],
+  "protected_starter_dir": "starter",
+  "protected_manifest_path": "governance/protected_files.json",
+  "prediction_columns": [
+    "row_id",
+    "user_id",
+    "video_id",
+    "score"
+  ]
+}

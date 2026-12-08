@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""BOB-Agent Control Tower: live dashboard server & standalone static HTML exporter.
+"""BOB-Agent Control Tower: interactive workbench server & standalone offline HTML exporter.
 
 Pure Python standard library (zero extra web dependencies). Reads canonical
-governance/coordination state, performs live SHA-256 verification on protected
-starter/ files, aggregates runtime telemetry, and serves either a live local
-HTTP server or a self-contained offline HTML report.
+governance/coordination state and task contract, performs live SHA-256
+verification on protected starter/ files, aggregates runtime telemetry, and
+provides safe interactive helpers for Human Gate Authorization generation and
+bounded local multi-seed sandbox execution.
 """
 from __future__ import annotations
 
@@ -20,15 +21,26 @@ from typing import Any, Mapping
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools.orchestrator.artifact_store import artifact_stores_status
+from tools.orchestrator.backends import agent_backends_status
+from tools.orchestrator.constants import CycleError
 from tools.orchestrator.governance import (
     determine_receivers,
+    parse_seeds,
     resolve_governance_tier,
+    validate_campaign_authorization,
 )
 from tools.orchestrator.io_utils import (
+    _is_within,
     load_json,
     parse_history,
     sha256_file,
     utc_now,
+)
+from tools.orchestrator.sandbox import run_local_sandbox_cycle
+from tools.orchestrator.task_plugin import (
+    list_task_adapters,
+    load_task_contract,
 )
 from tools.orchestrator.telemetry import aggregate_telemetry
 
@@ -135,6 +147,159 @@ def _float_or_none(value: Any) -> float | None:
         return None
 
 
+def _platform_capabilities() -> dict[str, Any]:
+    ml_models: list[str] = []
+    optional_ml: dict[str, Any] = {}
+    try:
+        from src.models import list_models, optional_plugins_status
+
+        ml_models = list(list_models())
+        optional_ml = optional_plugins_status()
+    except Exception:
+        pass
+    return {
+        "agent_backends": agent_backends_status(),
+        "artifact_stores": artifact_stores_status(),
+        "task_adapters": list(list_task_adapters()),
+        "ml_models": ml_models,
+        "optional_ml_plugins": optional_ml,
+    }
+
+
+def _available_repo_files(repo: Path) -> dict[str, list[str]]:
+    def _glob(rel: str) -> list[str]:
+        base = repo / rel
+        if not base.is_dir():
+            return []
+        return sorted(
+            p.relative_to(repo).as_posix()
+            for p in base.glob("*.json")
+            if p.is_file()
+        )
+
+    return {
+        "experiment_specs": _glob("experiments"),
+        "approved_configs": _glob("configs/approved"),
+        "candidate_configs": _glob("configs/candidates"),
+    }
+
+
+def build_authorization_preview(
+    repo: Path, payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate and generate copy-ready bounded_campaign_authorization + audit snippets."""
+    raw_ids = payload.get("experiment_ids")
+    if isinstance(raw_ids, str):
+        exp_ids = [tok.strip() for tok in raw_ids.split(",") if tok.strip()]
+    elif isinstance(raw_ids, list):
+        exp_ids = [str(item).strip() for item in raw_ids if str(item).strip()]
+    else:
+        raise CycleError("experiment_ids must be a comma-separated string or list")
+    if not exp_ids:
+        raise CycleError("experiment_ids must not be empty")
+
+    max_completed = int(payload.get("max_completed_experiments", len(exp_ids)))
+    max_role_steps = int(payload.get("max_role_steps", max(6, len(exp_ids) * 6)))
+    raw_tiers = payload.get("allowed_governance_tiers") or ["standard", "config_only"]
+    if isinstance(raw_tiers, str):
+        tiers = [tok.strip() for tok in raw_tiers.split(",") if tok.strip()]
+    else:
+        tiers = [str(item).strip() for item in raw_tiers]
+
+    authorization_block = {
+        "status": "ALLOWED",
+        "experiment_ids": exp_ids,
+        "max_completed_experiments": max_completed,
+        "max_role_steps": max_role_steps,
+        "data_mode": "train_valid_only",
+        "automatic_public_valid": True,
+        "allowed_governance_tiers": tiers,
+        "test_access": False,
+        "final_approval_allowed": False,
+    }
+    validated = validate_campaign_authorization(
+        {"bounded_campaign_authorization": authorization_block},
+        start_experiment_id=exp_ids[0],
+        requested_iterations=max_completed,
+        requested_role_steps=max_role_steps,
+    )
+    head_sha, _ = _git_info(repo)
+    requested_by = str(payload.get("requested_by") or "human-repository-owner").strip()
+    reason = str(
+        payload.get("reason")
+        or f"Authorize bounded train_valid_only campaign for {', '.join(exp_ids)}"
+    ).strip()
+
+    intervention_record = {
+        "record_type": "manual_intervention",
+        "timestamp_utc": utc_now(),
+        "requested_by": requested_by,
+        "recorded_by_role": "A",
+        "scope": (
+            f"bounded_campaign_authorization for {', '.join(exp_ids)} "
+            f"(tiers={tiers}, max_role_steps={max_role_steps}, train_valid_only)"
+        ),
+        "reason": reason,
+        "decision": "approve_bounded_campaign",
+        "status": "authorized_pending_pr_merge",
+        "approved_against_commit_sha": head_sha or ("0" * 40),
+        "authorization_hash": validated.authorization_hash,
+        "test_access": False,
+        "final_approval_allowed": False,
+    }
+    return {
+        "valid": True,
+        "authorization_hash": validated.authorization_hash,
+        "bounded_campaign_authorization": authorization_block,
+        "manual_intervention_jsonl": json.dumps(intervention_record, ensure_ascii=False),
+        "test_access": False,
+    }
+
+
+def run_sandbox_from_payload(
+    repo: Path, payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Safely launch a bounded local synthetic sandbox cycle from a UI JSON payload."""
+    repo = repo.resolve()
+
+    def _safe_repo_file(field: str) -> Path:
+        raw = str(payload.get(field, "")).strip()
+        if not raw:
+            raise CycleError(f"sandbox payload requires {field}")
+        candidate = (repo / raw).resolve()
+        if not _is_within(candidate, repo) or not candidate.is_file():
+            raise CycleError(f"{field} must be an existing file inside the repository: {raw}")
+        return candidate
+
+    spec_path = _safe_repo_file("experiment_spec")
+    baseline_path = _safe_repo_file("baseline_config")
+    candidate_path = _safe_repo_file("candidate_config")
+
+    raw_data_dir = str(payload.get("data_dir", "")).strip()
+    if not raw_data_dir:
+        raise CycleError("sandbox payload requires data_dir")
+    data_dir = Path(raw_data_dir).expanduser().resolve()
+    if not data_dir.is_dir():
+        raise CycleError(f"data_dir does not exist: {data_dir}")
+
+    seeds = parse_seeds(payload.get("seeds"), fallback_seed=int(payload.get("seed", 0)))
+    max_batches = int(payload.get("max_batches", 1))
+    if max_batches < 1 or max_batches > 50:
+        raise CycleError("UI sandbox max_batches must be between 1 and 50")
+
+    return run_local_sandbox_cycle(
+        repo,
+        experiment_spec_path=spec_path,
+        baseline_config_path=baseline_path,
+        candidate_config_path=candidate_path,
+        data_dir=data_dir,
+        runtime_root=repo / "artifacts" / "agent_cycle",
+        seeds=seeds,
+        max_batches=max_batches,
+        allow_real_valid=False,  # Web UI always stays bounded synthetic-only
+    )
+
+
 def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]:
     """Assemble the full read-only Control Tower JSON snapshot."""
     repo = repo.resolve()
@@ -148,6 +313,22 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
     interventions = _load_interventions(repo)
     head_sha, branch = _git_info(repo)
 
+    task_contract_summary: dict[str, Any] | None = None
+    try:
+        contract = load_task_contract(repo)
+        task_contract_summary = {
+            "task_id": contract.task_id,
+            "adapter": contract.adapter,
+            "display_name": contract.display_name,
+            "ranking_scope": contract.ranking_scope,
+            "label_column": contract.label_column,
+            "primary_definition": contract.primary_definition,
+            "maximum_development_date": contract.maximum_development_date,
+            "test_access_allowed": contract.test_access_allowed,
+        }
+    except CycleError:
+        task_contract_summary = None
+
     active_id = str(
         current_experiment.get("experiment_id")
         or current_state.get("active_experiment_id")
@@ -157,12 +338,10 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
     receivers = determine_receivers(active_id, current_experiment, current_state)
 
     experiments: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
     for record in history:
         if record.get("record_type") != "experiment_decision":
             continue
         exp_id = str(record.get("experiment_id", ""))
-        seen_ids.add(exp_id)
         csv_row = csv_rows.get(exp_id, {})
         tel_row = telemetry["by_experiment"].get(exp_id, {})
         wall_val = _float_or_none(csv_row.get("wall_time")) or 0.0
@@ -198,7 +377,7 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
     )
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "meta": {
             "repo_name": repo.name,
             "head_sha": head_sha,
@@ -207,6 +386,9 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
             "live_server": live_server,
             "test_access": False,
         },
+        "task_contract": task_contract_summary,
+        "platform": _platform_capabilities(),
+        "available_files": _available_repo_files(repo),
         "state": {
             "active_experiment_id": active_id,
             "state": current_state.get("state") or current_experiment.get("status"),
@@ -247,6 +429,22 @@ def export_static_dashboard(repo: Path, output_path: Path) -> Path:
 
 def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
     class Handler(BaseHTTPRequestHandler):
+        def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
+            body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(max(0, min(length, 1024 * 1024))).decode("utf-8")
+            value = json.loads(raw or "{}")
+            if not isinstance(value, dict):
+                raise CycleError("request body must be a JSON object")
+            return value
+
         def do_GET(self) -> None:  # noqa: N802
             if self.path in ("/", "/index.html"):
                 overview = collect_overview(repo, live_server=True)
@@ -258,16 +456,23 @@ def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -
                 self.wfile.write(body)
                 return
             if self.path == "/api/overview":
-                overview = collect_overview(repo, live_server=True)
-                body = json.dumps(overview, ensure_ascii=False, indent=2).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_json(200, collect_overview(repo, live_server=True))
                 return
             self.send_response(404)
             self.end_headers()
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                payload = self._read_json_body()
+                if self.path == "/api/authorization-preview":
+                    self._send_json(200, build_authorization_preview(repo, payload))
+                    return
+                if self.path == "/api/sandbox-run":
+                    self._send_json(200, run_sandbox_from_payload(repo, payload))
+                    return
+                self._send_json(404, {"error": f"unknown endpoint: {self.path}"})
+            except (CycleError, ValueError, OSError, json.JSONDecodeError) as exc:
+                self._send_json(400, {"error": str(exc), "test_access": False})
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return
@@ -285,7 +490,7 @@ def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--serve", action="store_true", help="start local HTTP dashboard server")
+    parser.add_argument("--serve", action="store_true", help="start local HTTP workbench server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--export", type=Path, help="export standalone offline HTML snapshot")

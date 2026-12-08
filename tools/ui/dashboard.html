@@ -562,7 +562,14 @@ function renderPlatform() {
     : "No task_contract.json loaded";
 
   const chips = [];
+  const rd = DATA.readiness || {};
   if (tc.task_id) chips.push(`<span class="badge info">TASK=${esc(tc.task_id)}</span>`);
+  if (rd.data) {
+    chips.push(`<span class="badge ${rd.data.ready ? "ok" : "warn"}">DATA:${rd.data.ready ? "READY" : "MISSING"}</span>`);
+  }
+  if (rd.experiment_spec && rd.experiment_spec.experiment_id) {
+    chips.push(`<span class="badge ${rd.experiment_spec.ready ? "ok" : "warn"}">NEXT:${esc(rd.experiment_spec.experiment_id)}</span>`);
+  }
   Object.entries(pf.agent_backends || {}).forEach(([name, info]) => {
     chips.push(`<span class="badge ${info.available ? "ok" : ""}">AGENT:${esc(name)}</span>`);
   });

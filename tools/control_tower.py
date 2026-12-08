@@ -17,9 +17,12 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlparse
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.env_readiness import collect_env_readiness
 
 from tools.orchestrator.artifact_store import artifact_stores_status
 from tools.orchestrator.backends import agent_backends_status
@@ -45,6 +48,59 @@ from tools.orchestrator.task_plugin import (
 from tools.orchestrator.telemetry import aggregate_telemetry
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "ui" / "dashboard.html"
+MAX_REQUEST_BODY_BYTES = 256 * 1024
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP POST body exceeds MAX_REQUEST_BODY_BYTES."""
+
+
+class ForbiddenOriginError(ValueError):
+    """Raised when an HTTP request fails local Host/Origin CSRF checks."""
+
+
+def _normalize_host(raw_host: str | None) -> str:
+    value = (raw_host or "").strip().lower()
+    if value.startswith("["):
+        end = value.find("]")
+        return value[: end + 1] if end != -1 else value
+    return value.split(":", 1)[0]
+
+
+def validate_local_request_headers(
+    *,
+    method: str,
+    host_header: str | None,
+    origin_header: str | None,
+    referer_header: str | None,
+    bound_host: str,
+    bound_port: int,
+) -> None:
+    """Enforce local-only Host and same-origin POST CSRF checks for the Control Tower server."""
+    allowed_hosts = set(_LOOPBACK_HOSTS)
+    if bound_host and bound_host not in {"0.0.0.0", "::"}:
+        allowed_hosts.add(bound_host.lower())
+
+    if host_header:
+        req_host = _normalize_host(host_header)
+        if req_host not in allowed_hosts:
+            raise ForbiddenOriginError(f"forbidden Host header: {host_header!r}")
+
+    if method.upper() != "POST":
+        return
+
+    for label, header_value in (("Origin", origin_header), ("Referer", referer_header)):
+        if not header_value:
+            continue
+        parsed = urlparse(header_value)
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or hostname not in allowed_hosts:
+            raise ForbiddenOriginError(f"cross-origin POST rejected ({label}={header_value!r})")
+        if parsed.port is not None and parsed.port != bound_port:
+            raise ForbiddenOriginError(
+                f"cross-port POST rejected ({label}={header_value!r}, expected port {bound_port})"
+            )
 
 
 def _git_info(repo: Path) -> tuple[str | None, str | None]:
@@ -376,6 +432,11 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
         or policy.get("improvement_rule", {}).get("baseline_primary")
     )
 
+    try:
+        readiness = collect_env_readiness(repo)
+    except Exception as exc:
+        readiness = {"error": str(exc), "test_access": False}
+
     return {
         "schema_version": 2,
         "meta": {
@@ -388,6 +449,7 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
         },
         "task_contract": task_contract_summary,
         "platform": _platform_capabilities(),
+        "readiness": readiness,
         "available_files": _available_repo_files(repo),
         "state": {
             "active_experiment_id": active_id,
@@ -427,42 +489,77 @@ def export_static_dashboard(repo: Path, output_path: Path) -> Path:
     return output_path
 
 
-def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
+def create_control_tower_server(
+    repo: Path, host: str = "127.0.0.1", port: int = 8765
+) -> ThreadingHTTPServer:
+    repo = repo.resolve()
+
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
             body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
+        def _check_headers(self, method: str) -> None:
+            actual_port = int(self.server.server_address[1])
+            validate_local_request_headers(
+                method=method,
+                host_header=self.headers.get("Host"),
+                origin_header=self.headers.get("Origin"),
+                referer_header=self.headers.get("Referer"),
+                bound_host=host,
+                bound_port=actual_port,
+            )
+
         def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(max(0, min(length, 1024 * 1024))).decode("utf-8")
+            raw_len = self.headers.get("Content-Length", "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise CycleError(f"invalid Content-Length: {raw_len!r}") from exc
+            if length < 0:
+                raise CycleError("Content-Length must be non-negative")
+            if length > MAX_REQUEST_BODY_BYTES:
+                raise PayloadTooLargeError(
+                    f"request body {length} bytes exceeds limit {MAX_REQUEST_BODY_BYTES} bytes"
+                )
+            raw = self.rfile.read(length).decode("utf-8")
             value = json.loads(raw or "{}")
             if not isinstance(value, dict):
                 raise CycleError("request body must be a JSON object")
             return value
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in ("/", "/index.html"):
-                overview = collect_overview(repo, live_server=True)
-                body = render_dashboard_html(overview).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
+            try:
+                self._check_headers("GET")
+                if self.path in ("/", "/index.html"):
+                    overview = collect_overview(repo, live_server=True)
+                    body = render_dashboard_html(overview).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/api/overview":
+                    self._send_json(200, collect_overview(repo, live_server=True))
+                    return
+                if self.path == "/api/readiness":
+                    self._send_json(200, collect_env_readiness(repo))
+                    return
+                self.send_response(404)
                 self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path == "/api/overview":
-                self._send_json(200, collect_overview(repo, live_server=True))
-                return
-            self.send_response(404)
-            self.end_headers()
+            except ForbiddenOriginError as exc:
+                self._send_json(403, {"error": str(exc), "test_access": False})
 
         def do_POST(self) -> None:  # noqa: N802
             try:
+                self._check_headers("POST")
                 payload = self._read_json_body()
                 if self.path == "/api/authorization-preview":
                     self._send_json(200, build_authorization_preview(repo, payload))
@@ -471,13 +568,21 @@ def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -
                     self._send_json(200, run_sandbox_from_payload(repo, payload))
                     return
                 self._send_json(404, {"error": f"unknown endpoint: {self.path}"})
+            except ForbiddenOriginError as exc:
+                self._send_json(403, {"error": str(exc), "test_access": False})
+            except PayloadTooLargeError as exc:
+                self._send_json(413, {"error": str(exc), "test_access": False})
             except (CycleError, ValueError, OSError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"error": str(exc), "test_access": False})
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
+    server = create_control_tower_server(repo, host=host, port=port)
     print(f"BOB-Agent Control Tower running at http://{host}:{port} (Ctrl+C to stop)")
     try:
         server.serve_forever()

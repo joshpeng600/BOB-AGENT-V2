@@ -356,6 +356,30 @@ def run_sandbox_from_payload(
     )
 
 
+def _load_quant_overview(repo: Path) -> dict[str, Any]:
+    """Load BOB-Quant task contract and latest campaign summary if present."""
+    contract_path = repo / "governance" / "quant_task_contract.json"
+    summary_path = repo / "reports" / "quant_campaign_summary.json"
+    out: dict[str, Any] = {
+        "available": False,
+        "contract": None,
+        "summary": None,
+        "test_access": False,
+    }
+    if contract_path.is_file():
+        try:
+            out["contract"] = load_json(contract_path)
+        except Exception:
+            out["contract"] = None
+    if summary_path.is_file():
+        try:
+            out["summary"] = load_json(summary_path)
+            out["available"] = True
+        except Exception:
+            out["summary"] = None
+    return out
+
+
 def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]:
     """Assemble the full read-only Control Tower JSON snapshot."""
     repo = repo.resolve()
@@ -468,6 +492,7 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
         },
         "protected_files": protected,
         "experiments": experiments,
+        "quant": _load_quant_overview(repo),
         "interventions": interventions,
         "telemetry": telemetry,
     }
@@ -551,6 +576,9 @@ def create_control_tower_server(
                     return
                 if self.path == "/api/readiness":
                     self._send_json(200, collect_env_readiness(repo))
+                    return
+                if self.path == "/api/quant":
+                    self._send_json(200, _load_quant_overview(repo))
                     return
                 self.send_response(404)
                 self.end_headers()

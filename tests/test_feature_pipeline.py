@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 from src.data import BASE_FEATURE_NAMES, encode_splits
+from src.data.feature_pipeline import _previous_calendar_dates
 from starter import data as starter_data
 from tools.common import ValidationError
 from tools.run_experiment import _settings
@@ -103,6 +104,58 @@ class FeaturePipelineTests(unittest.TestCase):
             _settings(feat_cfg, spec=allowed_feat_spec)["feature_names"],
             (*BASE_FEATURE_NAMES, "video_popularity_bucket"),
         )
+
+    def test_calendar_month_boundary_rolling_window(self):
+        self.assertEqual(
+            _previous_calendar_dates(20220501, days=3),
+            (20220430, 20220429, 20220428),
+        )
+
+    def test_causal_rolling_features_have_zero_same_day_and_future_leakage(self):
+        causal_features = (
+            "user_past_long_view_rate_bucket",
+            "video_recent_3d_popularity_bucket",
+            "author_recent_3d_long_view_rate_bucket",
+            "user_past_impression_trend_bucket",
+        )
+        train_a = [
+            (20220408, "u1", "v1", "a1", "1", 10000.0, 1),
+            (20220409, "u1", "v1", "a1", "1", 12000.0, 1),
+            (20220410, "u1", "v2", "a1", "1", 14000.0, 0),
+            (20220411, "u1", "v1", "a1", "1", 15000.0, 1),
+            (20220412, "u1", "v1", "a1", "1", 16000.0, 0),
+            (20220413, "u1", "v1", "a1", "1", 17000.0, 1),
+        ]
+        valid_a = [
+            (20220422, "u1", "v1", "a1", "1", 11000.0, 1),
+            (20220423, "u2", "v2", "a1", "2", 19000.0, 0),
+        ]
+        # Mutate labels on date >= 20220411 in train AND all labels in valid
+        train_b = [
+            (*row[:6], (1 - row[6]) if row[0] >= 20220411 else row[6])
+            for row in train_a
+        ]
+        valid_b = [(*row[:6], 1 - row[6]) for row in valid_a]
+
+        # Every causal feature evaluated on date <= 20220411 MUST have identical within-field
+        # bucket IDs even when all labels on dates >= 20220411 and valid are flipped!
+        for feat in causal_features:
+            with self.subTest(feature=feat):
+                enc_a, _ = encode_splits({"train": train_a, "valid": valid_a}, feature_names=[feat])
+                enc_b, _ = encode_splits({"train": train_b, "valid": valid_b}, feature_names=[feat])
+                np.testing.assert_array_equal(enc_a["train"][0][:4], enc_b["train"][0][:4])
+
+        # Also test flipping ONLY valid labels leaves BOTH train and valid features 100% identical
+        enc_valid_flip, _ = encode_splits(
+            {"train": train_a, "valid": valid_b},
+            feature_names=(*BASE_FEATURE_NAMES, *causal_features),
+        )
+        enc_orig_full, _ = encode_splits(
+            {"train": train_a, "valid": valid_a},
+            feature_names=(*BASE_FEATURE_NAMES, *causal_features),
+        )
+        np.testing.assert_array_equal(enc_orig_full["train"][0], enc_valid_flip["train"][0])
+        np.testing.assert_array_equal(enc_orig_full["valid"][0], enc_valid_flip["valid"][0])
 
 
 if __name__ == "__main__":

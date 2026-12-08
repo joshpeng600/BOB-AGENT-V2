@@ -136,6 +136,67 @@ class NeuralFactorizationMachine:
         self._apply_updates(active_ids, grad_v, grad_w, grad_H1, grad_b1, grad_h2)
         return float(np.mean(np.logaddexp(0.0, -diff)))
 
+    def listwise_step(
+        self,
+        positive: np.ndarray,
+        negatives: np.ndarray,
+        *,
+        temperature: float = 1.0,
+    ) -> float:
+        """Optimize same-user listwise InfoNCE / softmax loss over (1 pos, K negs)."""
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
+        pos_arr = self._validate_features(positive)
+        neg_raw = np.asarray(negatives)
+        if neg_raw.ndim != 3 or neg_raw.shape[0] != len(pos_arr) or neg_raw.shape[2] != pos_arr.shape[1]:
+            raise ValueError(
+                f"negatives must have shape (B, K, F) aligned with positive {pos_arr.shape}, got {neg_raw.shape}"
+            )
+        batch_size, k_neg, n_fields = neg_raw.shape
+        if batch_size == 0 or k_neg < 1:
+            raise ValueError("InfoNCE batch must contain at least one positive and one negative")
+
+        neg_flat = self._validate_features(neg_raw.reshape(batch_size * k_neg, n_fields))
+        p_scores, p_emb, p_sum, p_bi, p_hid = self._forward(pos_arr)
+        n_scores_flat, n_emb, n_sum, n_bi, n_hid = self._forward(neg_flat)
+        n_scores = n_scores_flat.reshape(batch_size, k_neg)
+
+        inv_temp = 1.0 / float(temperature)
+        logits = np.concatenate((p_scores[:, None], n_scores), axis=1) * inv_temp
+        shifted = logits - logits.max(axis=1, keepdims=True)
+        exp_shifted = np.exp(shifted)
+        sum_exp = exp_shifted.sum(axis=1, keepdims=True)
+        probs = exp_shifted / sum_exp
+        loss = float(np.mean(np.log(sum_exp[:, 0]) - shifted[:, 0]))
+
+        scale = inv_temp / float(batch_size)
+        dpos = ((probs[:, 0] - 1.0) * scale).astype(np.float32)
+        dneg = (probs[:, 1:].reshape(batch_size * k_neg) * scale).astype(np.float32)
+
+        grad_h2 = p_hid.T @ dpos + n_hid.T @ dneg
+        dp_pre = (dpos[:, None] * self.h2[None, :]) * (p_hid > 0).astype(np.float32)
+        dn_pre = (dneg[:, None] * self.h2[None, :]) * (n_hid > 0).astype(np.float32)
+        grad_H1 = p_bi.T @ dp_pre + n_bi.T @ dn_pre
+        grad_b1 = dp_pre.sum(axis=0) + dn_pre.sum(axis=0)
+        dp_bi = dp_pre @ self.H1.T
+        dn_bi = dn_pre @ self.H1.T
+
+        flat_ids = np.concatenate((pos_arr.ravel(), neg_flat.ravel()))
+        flat_w = np.concatenate((
+            np.repeat(dpos, n_fields),
+            np.repeat(dneg, n_fields),
+        ))
+        flat_v = np.concatenate(
+            (
+                (dp_bi[:, None, :] * (p_sum[:, None, :] - p_emb)).reshape(-1, self.V.shape[1]),
+                (dn_bi[:, None, :] * (n_sum[:, None, :] - n_emb)).reshape(-1, self.V.shape[1]),
+            ),
+            axis=0,
+        )
+        active_ids, grad_w, grad_v = sparse_accumulate(flat_ids, flat_w, flat_v)
+        self._apply_updates(active_ids, grad_v, grad_w, grad_H1, grad_b1, grad_h2)
+        return loss
+
     def predict_scores(self, features: np.ndarray, batch_size: int = 200_000) -> np.ndarray:
         features = self._validate_features(features)
         if batch_size < 1:

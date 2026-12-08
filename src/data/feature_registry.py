@@ -47,6 +47,11 @@ FEATURE_REGISTRY: tuple[FeatureSpec, ...] = (
     FeatureSpec("author_long_view_rate_bucket", ("author_id", "long_view"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
     FeatureSpec("user_tab_cross", ("user_id", "tab"), "train", "impression", "categorical", 1, "UNK"),
     FeatureSpec("author_tab_cross", ("author_id", "tab"), "train", "impression", "categorical", 1, "UNK"),
+    # Strictly causal rolling date-window features (strictly computed from dates < row.date in train only)
+    FeatureSpec("user_past_long_view_rate_bucket", ("date", "user_id", "long_view"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("video_recent_3d_popularity_bucket", ("date", "video_id"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("author_recent_3d_long_view_rate_bucket", ("date", "author_id", "long_view"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
+    FeatureSpec("user_past_impression_trend_bucket", ("date", "user_id"), "train", "strictly_before_impression", "categorical", 1, "UNK"),
 )
 
 FEATURE_SPEC_BY_NAME: dict[str, FeatureSpec] = {

@@ -26,8 +26,10 @@ if __package__ in (None, ""):
 
 from src.data import BASE_FEATURE_NAMES, encode_splits, validate_feature_selection
 from src.models import build_model, list_models
-from src.training import ResolvedTrainingConfig, fit_pointwise
+from src.training import ResolvedTrainingConfig, compute_learning_rate, fit_pointwise
 from src.training.bpr import PairCoverage, build_same_user_pair_index, fit_bpr_epoch
+from src.training.infonce import fit_infonce_epoch
+from src.training.schedule import VALID_LR_SCHEDULES
 from src.training.checkpoint import save_checkpoint
 from tools.common import (
     OFFICIAL_LOG_FILES,
@@ -41,6 +43,7 @@ from tools.common import (
 from tools.preflight import inspect_data
 from tools.project_security import verify_protected_files
 from tools.validate_contract import (
+    SUPPORTED_OBJECTIVES,
     validate_approved_run_semantics,
     validate_artifact_files,
     validate_contract,
@@ -50,7 +53,6 @@ from tools.validate_contract import (
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 FULL_SHA256 = re.compile(r"[0-9a-f]{64}")
 LEGACY_RUNNER_FIELDS = {"k", "lr", "batch", "max_epochs"}
-SUPPORTED_OBJECTIVES = {"pointwise_binary_cross_entropy", "same_user_bpr"}
 
 
 class TransientInfrastructureError(RuntimeError):
@@ -339,10 +341,28 @@ def _settings(
     if not isinstance(objective, dict):
         raise ValidationError("objective must be an object")
     unknown_model = set(model).difference(
-        {"name", "embedding_dim", "hidden_dim", "learning_rate", "l2", "optimizer_mode"}
+        {
+            "name",
+            "embedding_dim",
+            "hidden_dim",
+            "learning_rate",
+            "l2",
+            "optimizer_mode",
+            "num_leaves",
+            "n_estimators",
+            "lgb_objective",
+        }
     )
     unknown_training = set(training).difference(
-        {"seed", "batch_size", "epochs", "patience", "max_batches"}
+        {
+            "seed",
+            "batch_size",
+            "epochs",
+            "patience",
+            "max_batches",
+            "lr_schedule",
+            "min_lr_ratio",
+        }
     )
     if unknown_model:
         raise ValidationError(f"unknown model fields: {sorted(unknown_model)}")
@@ -429,6 +449,18 @@ def _settings(
             )
         effective_max_batches = configured_max_batches
 
+    lr_schedule = str(training.get("lr_schedule", "constant"))
+    if lr_schedule not in VALID_LR_SCHEDULES:
+        raise ValidationError(
+            f"training.lr_schedule must be one of {VALID_LR_SCHEDULES}, got {lr_schedule!r}"
+        )
+    min_lr_ratio = float(training.get("min_lr_ratio", 0.1))
+    if not 0.0 <= min_lr_ratio <= 1.0:
+        raise ValidationError("training.min_lr_ratio must be between 0.0 and 1.0")
+    temperature = float(objective.get("temperature", 1.0))
+    if temperature <= 0:
+        raise ValidationError("objective.temperature must be positive")
+
     settings = {
         "model_name": model_name,
         "embedding_dim": int(model.get("embedding_dim", 16)),
@@ -436,14 +468,25 @@ def _settings(
         "learning_rate": float(model.get("learning_rate", 0.001)),
         "l2": float(model.get("l2", 1e-6)),
         "optimizer_mode": optimizer_mode,
+        "num_leaves": int(model.get("num_leaves", 31)),
+        "n_estimators": int(model.get("n_estimators", 200)),
+        "lgb_objective": str(model.get("lgb_objective", "lambdarank")),
         "feature_names": feature_names,
         "seed": effective_seed,
         "batch_size": int(training.get("batch_size", 8192)),
         "epochs": int(training.get("epochs", 40)),
         "patience": int(training.get("patience", 4)),
         "max_batches": None if effective_max_batches is None else int(effective_max_batches),
+        "lr_schedule": lr_schedule,
+        "min_lr_ratio": min_lr_ratio,
         "objective": str(objective_name),
-        "negatives_per_positive": int(objective.get("negatives_per_positive", 1)),
+        "negatives_per_positive": int(
+            objective.get(
+                "negatives_per_positive",
+                4 if objective_name == "same_user_infonce" else 1,
+            )
+        ),
+        "temperature": temperature,
     }
     if settings["embedding_dim"] < 1:
         raise ValidationError("embedding_dim must be positive")
@@ -541,6 +584,9 @@ def _build_model(settings: dict[str, Any], feature_dim: int) -> Any:
         l2=settings["l2"],
         seed=settings["seed"],
         optimizer_mode=settings["optimizer_mode"],
+        num_leaves=settings["num_leaves"],
+        n_estimators=settings["n_estimators"],
+        lgb_objective=settings["lgb_objective"],
     )
 
 
@@ -599,8 +645,17 @@ def _train_bpr(
     history: list[dict[str, Any]] = []
     last_coverage: PairCoverage | None = None
     pair_index = build_same_user_pair_index(users_train, y_train)
+    base_lr = getattr(model, "learning_rate", None)
     for epoch in range(training.epochs):
         _check_deadline(deadline)
+        if base_lr is not None and training.lr_schedule != "constant":
+            model.learning_rate = compute_learning_rate(
+                float(base_lr),
+                epoch,
+                training.epochs,
+                schedule=training.lr_schedule,
+                min_lr_ratio=training.min_lr_ratio,
+            )
         loss, coverage = fit_bpr_epoch(
             model, X_train, y_train, users_train, training,
             negatives_per_positive=negatives_per_positive, epoch=epoch,
@@ -632,6 +687,72 @@ def _train_bpr(
                 break
     if best_state is None or last_coverage is None:
         raise ValidationError("BPR training did not produce a best checkpoint")
+    model.load_state_dict(best_state)
+    coverage_record = {
+        "pair_count": last_coverage.pairs,
+        "eligible_users": last_coverage.eligible_users,
+        "total_users": last_coverage.total_users,
+        "user_coverage": last_coverage.user_coverage,
+    }
+    return history, batches_seen, best_epoch, best_metric, coverage_record
+
+
+def _train_infonce(
+    model: Any, X_train: Any, y_train: Any,
+    users_train: Sequence[str], X_valid: Any,
+    validation_metrics: Callable[[Any], dict[str, Any]],
+    training: ResolvedTrainingConfig, negatives_per_positive: int,
+    temperature: float, deadline: float,
+) -> tuple[list[dict[str, Any]], int, int, float, dict[str, Any]]:
+    best_metric, best_epoch, best_state = float("-inf"), 0, None
+    bad_epochs = batches_seen = 0
+    history: list[dict[str, Any]] = []
+    last_coverage: PairCoverage | None = None
+    pair_index = build_same_user_pair_index(users_train, y_train)
+    base_lr = getattr(model, "learning_rate", None)
+    for epoch in range(training.epochs):
+        _check_deadline(deadline)
+        if base_lr is not None and training.lr_schedule != "constant":
+            model.learning_rate = compute_learning_rate(
+                float(base_lr),
+                epoch,
+                training.epochs,
+                schedule=training.lr_schedule,
+                min_lr_ratio=training.min_lr_ratio,
+            )
+        loss, coverage = fit_infonce_epoch(
+            model, X_train, y_train, users_train, training,
+            negatives_per_positive=negatives_per_positive,
+            temperature=temperature,
+            epoch=epoch,
+            pair_index=pair_index,
+        )
+        last_coverage = coverage
+        batches = math.ceil(pair_index.total_eligible_positives / training.batch_size)
+        if training.max_batches is not None:
+            batches = min(batches, training.max_batches)
+        batches_seen += batches
+        metrics = validation_metrics(model.predict_scores(X_valid))
+        primary = float(metrics["primary"])
+        if not math.isfinite(primary):
+            raise ValidationError("validation primary must be finite")
+        history.append({
+            "epoch": epoch + 1, "train_loss": loss, "valid": metrics,
+            "pair_count": coverage.pairs,
+            "eligible_users": coverage.eligible_users,
+            "total_users": coverage.total_users,
+            "user_coverage": coverage.user_coverage,
+        })
+        if primary > best_metric + 1e-5:
+            best_metric, best_epoch, best_state, bad_epochs = (
+                primary, epoch + 1, model.state_dict(), 0
+            )
+        else:
+            bad_epochs += 1
+            if bad_epochs >= training.patience:
+                break
+    if best_state is None or last_coverage is None:
+        raise ValidationError("InfoNCE training did not produce a best checkpoint")
     model.load_state_dict(best_state)
     coverage_record = {
         "pair_count": last_coverage.pairs,
@@ -683,6 +804,7 @@ def _execute_bound_snapshot(
         seed=settings["seed"], batch_size=settings["batch_size"],
         epochs=1 if settings["max_batches"] is not None else settings["epochs"],
         patience=settings["patience"], max_batches=settings["max_batches"],
+        lr_schedule=settings["lr_schedule"], min_lr_ratio=settings["min_lr_ratio"],
     )
     max_runtime_seconds = int(spec.get("max_runtime_seconds", 3600))
     if not 1 <= max_runtime_seconds <= 3600:
@@ -696,10 +818,26 @@ def _execute_bound_snapshot(
             raise ValidationError("model produced NaN/Inf validation scores")
         return _json_metrics(starter_evaluate.evaluate(users_valid, y_valid, array))
 
-    if settings["objective"] == "pointwise_binary_cross_entropy":
+    if hasattr(model, "fit_full"):
+        fit_info = model.fit_full(
+            X_train, y_train, users_train, X_valid, y_valid, users_valid,
+            patience=training.patience,
+        )
+        metrics_now = valid_metrics(model.predict_scores(X_valid))
+        best_primary = float(metrics_now["primary"])
+        best_epoch = int(fit_info.get("best_iteration", 1))
+        batches_seen = best_epoch
+        history = [{"epoch": best_epoch, "valid": metrics_now}]
+        coverage: dict[str, Any] = {}
+    elif settings["objective"] == "pointwise_binary_cross_entropy":
         history, batches_seen, best_epoch, best_primary, coverage = _train_pointwise(
             model, X_train, y_train, X_valid,
             lambda scores: float(valid_metrics(scores)["primary"]), training, deadline,
+        )
+    elif settings["objective"] == "same_user_infonce":
+        history, batches_seen, best_epoch, best_primary, coverage = _train_infonce(
+            model, X_train, y_train, users_train, X_valid, valid_metrics, training,
+            settings["negatives_per_positive"], settings["temperature"], deadline,
         )
     else:
         history, batches_seen, best_epoch, best_primary, coverage = _train_bpr(

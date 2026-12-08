@@ -346,6 +346,84 @@ class TelemetryAndSandboxTests(unittest.TestCase):
             self.assertIn("exp_003", md)
             self.assertIn("1500", md)
 
+    def test_sandbox_end_to_end_with_infonce_cosine_nfm_and_causal_features(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            data_dir = tmp_root / "dev_data"
+            _write_synthetic_dev_dataset(data_dir)
+            runtime_root = tmp_root / "runtime"
+
+            spec = json.loads((REPO_ROOT / "experiments" / "exp_002.json").read_text(encoding="utf-8"))
+            spec["experiment_id"] = "exp_101"
+            spec["governance_tier"] = "standard"
+            spec["change_type"] = "model_only"
+            spec["objective"] = "same_user_infonce"
+            spec["scope"]["new_features_allowed"] = True
+            spec["scope"]["model_family_change_allowed"] = True
+            spec["scope"]["model_or_training_source_change_allowed"] = True
+            spec_path = tmp_root / "exp_101.json"
+            spec_path.write_text(json.dumps(spec), encoding="utf-8")
+
+            baseline_cfg = json.loads((REPO_ROOT / "configs" / "approved" / "exp_001.json").read_text(encoding="utf-8"))
+            baseline_cfg["training"]["batch_size"] = 8
+            baseline_cfg["training"]["epochs"] = 2
+            base_path = tmp_root / "baseline.json"
+            base_path.write_text(json.dumps(baseline_cfg), encoding="utf-8")
+
+            cand_cfg = {
+                "model": {
+                    "name": "neural_fm",
+                    "embedding_dim": 8,
+                    "hidden_dim": 8,
+                    "learning_rate": 0.01,
+                    "l2": 1e-6,
+                },
+                "objective": {
+                    "name": "same_user_infonce",
+                    "negatives_per_positive": 2,
+                    "temperature": 0.7,
+                },
+                "training": {
+                    "seed": 0,
+                    "batch_size": 8,
+                    "epochs": 2,
+                    "patience": 2,
+                    "max_batches": None,
+                    "lr_schedule": "cosine",
+                    "min_lr_ratio": 0.1,
+                },
+                "features": {
+                    "enabled": [
+                        "user_id",
+                        "video_id",
+                        "author_id",
+                        "tab",
+                        "dur_bucket",
+                        "user_past_long_view_rate_bucket",
+                        "video_recent_3d_popularity_bucket",
+                        "author_recent_3d_long_view_rate_bucket",
+                    ]
+                },
+            }
+            cand_path = tmp_root / "candidate.json"
+            cand_path.write_text(json.dumps(cand_cfg), encoding="utf-8")
+
+            summary = run_local_sandbox_cycle(
+                REPO_ROOT,
+                experiment_spec_path=spec_path,
+                baseline_config_path=base_path,
+                candidate_config_path=cand_path,
+                data_dir=data_dir,
+                runtime_root=runtime_root,
+                seeds=[0, 1],
+                max_batches=1,
+                allow_real_valid=False,
+            )
+            self.assertEqual(summary["experiment_id"], "exp_101")
+            self.assertEqual(summary["seeds"], [0, 1])
+            self.assertFalse(summary["test_access"])
+            self.assertIn(summary["decision"], {"ACCEPT", "REJECT"})
+
 
 if __name__ == "__main__":
     unittest.main()

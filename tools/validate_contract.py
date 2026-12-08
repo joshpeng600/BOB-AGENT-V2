@@ -34,8 +34,17 @@ REQUIRED_COMPLETED_ARTIFACTS = {
     "training_history.json",
     "runner_metrics.json",
 }
-SUPPORTED_OBJECTIVES = {"pointwise_binary_cross_entropy", "same_user_bpr"}
-SUPPORTED_MODEL_FAMILIES = {"factorization_machine", "neural_fm"}
+SUPPORTED_OBJECTIVES = {
+    "pointwise_binary_cross_entropy",
+    "same_user_bpr",
+    "same_user_infonce",
+}
+SUPPORTED_MODEL_FAMILIES = {
+    "factorization_machine",
+    "neural_fm",
+    "lightgbm_ranker",
+    "torch_deepfm",
+}
 GOVERNANCE_TIERS = {"standard", "config_only"}
 CONFIG_ONLY_CHANGE_TYPES = {"hyperparameter_only", "config_only"}
 

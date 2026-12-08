@@ -95,5 +95,17 @@
       "requires_independent_e_evaluation": true,
       "requires_unchanged_data_and_code": true
     }
+  },
+  "multi_seed_validation": {
+    "default_seeds": [
+      0
+    ],
+    "recommended_seeds": [
+      0,
+      1,
+      2
+    ],
+    "require_no_seed_regression": true,
+    "aggregation": "mean"
   }
 }

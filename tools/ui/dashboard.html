@@ -224,8 +224,8 @@
       <table>
         <thead>
           <tr>
-            <th>Experiment</th><th>Mode</th><th>Tier</th><th>Decision</th>
-            <th class="num">Baseline</th><th class="num">Candidate</th><th class="num">Delta</th><th class="num">Wall (s)</th>
+            <th>Experiment</th><th>Mode</th><th>Tier</th><th>Seeds</th><th>Decision</th>
+            <th class="num">Baseline</th><th class="num">Candidate</th><th class="num">Delta (&plusmn;std)</th><th class="num">Wall (s)</th>
           </tr>
         </thead>
         <tbody id="sandbox-table"></tbody>
@@ -425,18 +425,23 @@ function renderExperiments() {
   const scard = document.getElementById("sandbox-card");
   if (sandboxes.length) {
     scard.style.display = "block";
-    document.getElementById("sandbox-table").innerHTML = sandboxes.map(s => `
+    document.getElementById("sandbox-table").innerHTML = sandboxes.map(s => {
+      const seedsLabel = Array.isArray(s.seeds) && s.seeds.length ? s.seeds.join(",") : String(s.seed ?? 0);
+      const stdSuffix = s.primary_delta_std ? ` &plusmn;${fmtNum(s.primary_delta_std, 4)}` : "";
+      return `
       <tr>
         <td class="mono">${esc(s.experiment_id)}</td>
         <td class="mono">${esc(s.mode)}</td>
         <td class="mono">${esc(s.governance_tier)}</td>
+        <td class="mono">${esc(seedsLabel)}</td>
         <td><span class="pill ${s.decision === "ACCEPT" ? "accept" : "reject"}">${esc(s.decision)}</span></td>
         <td class="num">${fmtNum(s.baseline_primary, 5)}</td>
         <td class="num">${fmtNum(s.candidate_primary, 5)}</td>
-        <td class="num ${s.primary_delta > 0 ? "delta-pos" : "delta-neg"}">${s.primary_delta >= 0 ? "+" : ""}${fmtNum(s.primary_delta, 5)}</td>
+        <td class="num ${s.primary_delta > 0 ? "delta-pos" : "delta-neg"}">${s.primary_delta >= 0 ? "+" : ""}${fmtNum(s.primary_delta, 5)}${stdSuffix}</td>
         <td class="num">${fmtNum(s.wall_time_seconds, 2)}</td>
       </tr>
-    `).join("");
+    `;
+    }).join("");
   } else {
     scard.style.display = "none";
   }

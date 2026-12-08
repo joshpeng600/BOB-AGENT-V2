@@ -17,13 +17,16 @@ DEFAULT_MANIFEST = Path("governance/protected_files.json")
 def _entries(document: Any) -> list[tuple[str, str]]:
     if isinstance(document, dict) and isinstance(document.get("files"), dict):
         raw = [{"path": path, "sha256": digest} for path, digest in document["files"].items()]
+    elif isinstance(document, dict) and isinstance(document.get("files"), list):
+        raw = document["files"]
     elif isinstance(document, dict) and isinstance(document.get("protected_files"), list):
         raw = document["protected_files"]
     elif isinstance(document, list):
         raw = document
     else:
         raise ValidationError(
-            "protected manifest must be a list, {'protected_files': [...]}, or {'files': {path: sha256}}"
+            "protected manifest must be a list, {'protected_files': [...]}, "
+            "{'files': [...]}, or {'files': {path: sha256}}"
         )
 
     entries: list[tuple[str, str]] = []

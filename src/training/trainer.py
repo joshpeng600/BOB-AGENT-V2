@@ -8,6 +8,7 @@ import numpy as np
 
 from src.models.base import RankingModel
 from src.training.config import ResolvedTrainingConfig
+from src.training.schedule import compute_learning_rate
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,16 @@ def fit_pointwise(
     train_losses: list[float] = []
     valid_metrics: list[float] = []
 
+    base_lr = getattr(model, "learning_rate", None)
     for epoch in range(1, config.epochs + 1):
+        if base_lr is not None and config.lr_schedule != "constant":
+            model.learning_rate = compute_learning_rate(
+                float(base_lr),
+                epoch - 1,
+                config.epochs,
+                schedule=config.lr_schedule,
+                min_lr_ratio=config.min_lr_ratio,
+            )
         order = rng.permutation(len(train_labels))
         losses: list[float] = []
         for batch_number, start in enumerate(range(0, len(order), config.batch_size)):

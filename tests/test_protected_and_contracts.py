@@ -166,6 +166,27 @@ class ProtectedAndContractTests(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn("hash mismatch", failures[0])
 
+    def test_verify_protected_files_supports_canonical_list_manifest(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        self.assertEqual(verify(repo_root / "governance" / "protected_files.json", repo_root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            protected = root / "starter" / "data.py"
+            protected.parent.mkdir(parents=True)
+            protected.write_text("canonical\n", encoding="utf-8")
+            manifest = root / "governance" / "protected_files.json"
+            write_json(
+                manifest,
+                {
+                    "schema_version": 1,
+                    "files": [{"path": "starter/data.py", "sha256": sha256_file(protected), "status": "PINNED"}],
+                },
+            )
+            self.assertEqual(verify(manifest, root), [])
+            protected.write_text("mutated\n", encoding="utf-8")
+            self.assertEqual(len(verify(manifest, root)), 1)
+
     def test_current_experiment_contract_and_missing_field_paths(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         document = json.loads((repo_root / "experiments" / "exp_001.json").read_text(encoding="utf-8"))

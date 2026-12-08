@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -524,3 +525,118 @@ def next_campaign_receivers(
     if not progress_changed and role != "A":
         return ["A"]
     return []
+
+
+def parse_seeds(
+    raw: str | Sequence[int] | None, *, fallback_seed: int = 0
+) -> tuple[int, ...]:
+    """Parse a comma-separated string or int sequence of unique non-negative seeds."""
+    if raw is None:
+        items: list[Any] = [fallback_seed]
+    elif isinstance(raw, str):
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if not parts:
+            raise CycleError("seeds specification must not be empty")
+        items = parts
+    else:
+        items = list(raw)
+        if not items:
+            raise CycleError("seeds specification must not be empty")
+
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for item in items:
+        if isinstance(item, bool):
+            raise CycleError(f"invalid seed value: {item!r}")
+        try:
+            seed = int(item)
+        except (TypeError, ValueError) as exc:
+            raise CycleError(f"invalid integer seed: {item!r}") from exc
+        if seed < 0:
+            raise CycleError(f"seed must be non-negative, got {seed}")
+        if seed in seen:
+            raise CycleError(f"duplicate seed in multi-seed list: {seed}")
+        seen.add(seed)
+        parsed.append(seed)
+    return tuple(parsed)
+
+
+def _mean_and_std(values: Sequence[float]) -> tuple[float, float]:
+    n = len(values)
+    mean = sum(values) / n
+    if n <= 1:
+        return mean, 0.0
+    variance = sum((x - mean) ** 2 for x in values) / n
+    return mean, math.sqrt(variance)
+
+
+def evaluate_multi_seed_decision(
+    per_seed_results: Sequence[Mapping[str, Any]],
+    *,
+    epsilon: float,
+    require_no_seed_regression: bool = True,
+) -> dict[str, Any]:
+    """Aggregate per-seed baseline/candidate primary scores with strict promotion rules."""
+    if not per_seed_results:
+        raise CycleError("multi-seed evaluation requires at least one seed result")
+    if epsilon < 0:
+        raise CycleError("epsilon must be non-negative")
+
+    baselines: list[float] = []
+    candidates: list[float] = []
+    deltas: list[float] = []
+    normalized_per_seed: list[dict[str, Any]] = []
+
+    for item in per_seed_results:
+        seed = int(item["seed"])
+        base = float(item["baseline_primary"])
+        cand = float(item["candidate_primary"])
+        if not (math.isfinite(base) and math.isfinite(cand)):
+            raise CycleError(f"non-finite primary score for seed {seed}")
+        delta = cand - base
+        baselines.append(base)
+        candidates.append(cand)
+        deltas.append(delta)
+        normalized_per_seed.append(
+            {
+                "seed": seed,
+                "baseline_primary": base,
+                "candidate_primary": cand,
+                "primary_delta": delta,
+                "seed_non_regressing": delta >= 0.0,
+            }
+        )
+
+    base_mean, base_std = _mean_and_std(baselines)
+    cand_mean, cand_std = _mean_and_std(candidates)
+    delta_mean, delta_std = _mean_and_std(deltas)
+    min_delta = min(deltas)
+    max_delta = max(deltas)
+
+    mean_improvement_pass = delta_mean > epsilon
+    no_seed_regression = min_delta >= 0.0
+    strict_pass = mean_improvement_pass and (
+        no_seed_regression if require_no_seed_regression else True
+    )
+    return {
+        "seed_count": len(normalized_per_seed),
+        "seeds": [row["seed"] for row in normalized_per_seed],
+        "per_seed": normalized_per_seed,
+        "epsilon": float(epsilon),
+        "require_no_seed_regression": bool(require_no_seed_regression),
+        "baseline_primary": base_mean,
+        "baseline_primary_mean": base_mean,
+        "baseline_primary_std": base_std,
+        "candidate_primary": cand_mean,
+        "candidate_primary_mean": cand_mean,
+        "candidate_primary_std": cand_std,
+        "primary_delta": delta_mean,
+        "primary_delta_mean": delta_mean,
+        "primary_delta_std": delta_std,
+        "min_seed_delta": min_delta,
+        "max_seed_delta": max_delta,
+        "mean_improvement_pass": mean_improvement_pass,
+        "no_seed_regression": no_seed_regression,
+        "strict_improvement_pass": strict_pass,
+        "decision": "ACCEPT" if strict_pass else "REJECT",
+    }

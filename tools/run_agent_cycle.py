@@ -58,11 +58,13 @@ from tools.orchestrator.governance import (
     current_no_improve_count,
     determine_receivers,
     effective_pr_governance_tier,
+    evaluate_multi_seed_decision,
     is_terminal_state,
     next_campaign_receivers,
     next_experiment_id,
     normalize_receivers,
     parse_pr_number,
+    parse_seeds,
     real_valid_gate_is_allowed,
     real_valid_gate_status,
     repository_progress_fingerprint,
@@ -1016,6 +1018,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidate-config", type=Path, help="candidate config JSON for sandbox-run")
     parser.add_argument("--data-dir", type=Path, help="development dataset dir for sandbox-run")
     parser.add_argument("--seed", type=int, default=0, help="random seed for sandbox-run")
+    parser.add_argument(
+        "--seeds",
+        help="comma-separated seeds for multi-seed sandbox-run, for example 0,1,2",
+    )
+    parser.add_argument(
+        "--allow-seed-regression",
+        action="store_true",
+        help="allow accepting a multi-seed mean gain even if an individual seed regresses",
+    )
     parser.add_argument("--max-batches", type=int, default=1, help="batch cap for sandbox-run")
     return parser
 
@@ -1048,8 +1059,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 data_dir=args.data_dir.resolve(),
                 runtime_root=runtime,
                 seed=args.seed,
+                seeds=parse_seeds(args.seeds, fallback_seed=args.seed),
                 max_batches=None if args.allow_real_valid else args.max_batches,
                 allow_real_valid=args.allow_real_valid,
+                require_no_seed_regression=False if args.allow_seed_regression else None,
             )
             print(json.dumps(summary, indent=2, ensure_ascii=False))
             return 0

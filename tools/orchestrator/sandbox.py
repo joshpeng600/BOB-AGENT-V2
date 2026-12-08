@@ -3,10 +3,11 @@
 Preserves BOB-Agent's core safety invariants:
 1. Verifies all 7 protected starter/ SHA-256 hashes before running.
 2. Enforces experiment_spec contract, governance_tier eligibility, and test_access=false.
-3. Executes baseline & candidate on identical frozen data snapshot, seed, and budget (Role B).
+3. Executes baseline & candidate across one or more seeds on identical frozen data snapshot (Role B).
 4. Snapshots immutable outputs and verifies SHA-256 handoff manifest before scoring (B -> E).
 5. Independently scores frozen predictions via protected starter.evaluate on valid split only (Role E).
-6. Applies A's strict epsilon rule from governance/policy.json and records real wall_time telemetry.
+6. Applies A's strict multi-seed epsilon & non-regression rules from governance/policy.json and
+   records real wall_time telemetry.
 """
 from __future__ import annotations
 
@@ -14,14 +15,19 @@ import csv
 import importlib
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from tools.orchestrator.artifacts import (
     create_handoff_manifest,
     verify_handoff_manifest,
 )
 from tools.orchestrator.constants import CycleError
-from tools.orchestrator.governance import validate_config_only_spec, validate_governance_tier
+from tools.orchestrator.governance import (
+    evaluate_multi_seed_decision,
+    parse_seeds,
+    validate_config_only_spec,
+    validate_governance_tier,
+)
 from tools.orchestrator.io_utils import load_json, sha256_file, utc_now, write_json
 from tools.orchestrator.telemetry import record_step_telemetry
 
@@ -57,19 +63,12 @@ def _evaluate_frozen_predictions(
     }
 
 
-def _verify_protected_starter(repo: Path) -> None:
-    registry = load_json(repo / "governance" / "protected_files.json")
-    entries = registry.get("files")
-    if not isinstance(entries, list) or not entries:
-        raise CycleError("governance/protected_files.json has no pinned entries")
-    for entry in entries:
-        rel = str(entry.get("path", ""))
-        expected = str(entry.get("sha256", "")).lower()
-        target = repo / rel
-        if not target.is_file():
-            raise CycleError(f"protected file missing: {rel}")
-        if len(expected) != 64 or sha256_file(target) != expected:
-            raise CycleError(f"protected file SHA-256 mismatch: {rel}")
+def _config_with_seed(config: dict[str, Any], seed: int) -> dict[str, Any]:
+    copied = dict(config)
+    training = dict(copied.get("training", {}))
+    training["seed"] = int(seed)
+    copied["training"] = training
+    return copied
 
 
 def run_local_sandbox_cycle(
@@ -81,17 +80,26 @@ def run_local_sandbox_cycle(
     data_dir: Path,
     runtime_root: Path,
     seed: int = 0,
+    seeds: Sequence[int] | None = None,
     max_batches: int | None = 1,
     allow_real_valid: bool = False,
+    require_no_seed_regression: bool | None = None,
 ) -> dict[str, Any]:
-    """Execute one complete local A -> B -> E -> A governed sandbox cycle."""
+    """Execute one complete local A -> B -> E -> A governed sandbox cycle (single or multi-seed)."""
     from tools.run_experiment import _capture_data_snapshot, _execute_bound_snapshot
     from tools.validate_contract import validate_contract
+    from tools.verify_protected_files import verify as verify_protected_manifest
 
     t_start = time.monotonic()
 
-    # 1. Hard protected-file check (all 7 starter/ files)
-    _verify_protected_starter(repo)
+    # 1. Hard protected-file check (all 7 starter/ files) via canonical verifier
+    protected_failures = verify_protected_manifest(
+        repo / "governance" / "protected_files.json", repo
+    )
+    if protected_failures:
+        raise CycleError(
+            "protected-file verification failed: " + "; ".join(protected_failures)
+        )
 
     # 2. Validate contracts & governance tier (Role A pre-check)
     spec = load_json(experiment_spec_path)
@@ -102,11 +110,18 @@ def run_local_sandbox_cycle(
     if spec.get("task", {}).get("test_access_allowed") is not False:
         raise CycleError("sandbox cycle forbids test access")
 
+    resolved_seeds = parse_seeds(seeds, fallback_seed=seed)
     experiment_id = str(spec["experiment_id"])
     baseline_cfg = load_json(baseline_config_path)
     candidate_cfg = load_json(candidate_config_path)
     policy = load_json(repo / "governance" / "policy.json")
     epsilon = float(policy["epsilon"])
+    if require_no_seed_regression is None:
+        require_no_seed_regression = bool(
+            policy.get("multi_seed_validation", {}).get(
+                "require_no_seed_regression", True
+            )
+        )
 
     synthetic_smoke = not allow_real_valid
     mode = "valid-only"
@@ -127,25 +142,32 @@ def run_local_sandbox_cycle(
         mode="local_sandbox",
     )
 
-    # 3. Role B execution (baseline & candidate on identical frozen data snapshot)
+    # 3. Role B execution (baseline & candidate across all seeds on identical frozen data snapshot)
     t_b = time.monotonic()
     data_snapshot = _capture_data_snapshot(data_dir)
-    outputs: dict[str, dict[str, Any]] = {}
-    for variant, cfg in (("baseline", baseline_cfg), ("candidate", candidate_cfg)):
-        out_dir = sandbox_runtime / f"b_{variant}"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        outputs[variant] = _execute_bound_snapshot(
-            spec=spec,
-            config=cfg,
-            variant=variant,
-            data_dir=data_dir,
-            output_dir=out_dir,
-            seed=seed,
-            max_batches=max_batches,
-            mode=mode,
-            data_snapshot=data_snapshot,
-            synthetic_smoke=synthetic_smoke,
-        )
+    outputs_by_seed: dict[int, dict[str, dict[str, Any]]] = {}
+    handoff_paths: list[Path] = []
+    multi_seed = len(resolved_seeds) > 1
+    for current_seed in resolved_seeds:
+        seed_outputs: dict[str, dict[str, Any]] = {}
+        for variant, raw_cfg in (("baseline", baseline_cfg), ("candidate", candidate_cfg)):
+            dir_name = f"b_seed_{current_seed}_{variant}" if multi_seed else f"b_{variant}"
+            out_dir = sandbox_runtime / dir_name
+            out_dir.mkdir(parents=True, exist_ok=True)
+            seed_outputs[variant] = _execute_bound_snapshot(
+                spec=spec,
+                config=_config_with_seed(raw_cfg, current_seed),
+                variant=variant,
+                data_dir=data_dir,
+                output_dir=out_dir,
+                seed=current_seed,
+                max_batches=max_batches,
+                mode=mode,
+                data_snapshot=data_snapshot,
+                synthetic_smoke=synthetic_smoke,
+            )
+            handoff_paths.append(Path(seed_outputs[variant]["prediction_path"]))
+        outputs_by_seed[current_seed] = seed_outputs
     b_wall = time.monotonic() - t_b
     record_step_telemetry(
         sandbox_runtime,
@@ -157,15 +179,12 @@ def run_local_sandbox_cycle(
         mode="local_sandbox",
     )
 
-    # 4. Immutable SHA-256 handoff manifest B -> E
+    # 4. Immutable SHA-256 handoff manifest B -> E covering all seeds & variants
     handoff_manifest = create_handoff_manifest(
         sandbox_runtime,
         experiment_id=experiment_id,
         recipient="E",
-        artifact_paths=[
-            outputs["baseline"]["prediction_path"],
-            outputs["candidate"]["prediction_path"],
-        ],
+        artifact_paths=handoff_paths,
         local_read_only_access=True,
     )
     verify_handoff_manifest(handoff_manifest, expected_recipient="E")
@@ -178,12 +197,29 @@ def run_local_sandbox_cycle(
         raise CycleError("sandbox data unexpectedly contained held-out test rows")
     valid_rows = splits["valid"]
 
-    eval_metrics: dict[str, dict[str, float]] = {}
-    for variant in ("baseline", "candidate"):
-        pred_path = Path(outputs[variant]["prediction_path"])
-        if sha256_file(pred_path) != outputs[variant]["prediction_hash"]:
-            raise CycleError(f"{variant} prediction hash changed before E evaluation")
-        eval_metrics[variant] = _evaluate_frozen_predictions(pred_path, valid_rows)
+    per_seed_eval: list[dict[str, Any]] = []
+    eval_metrics_by_seed: dict[int, dict[str, dict[str, float]]] = {}
+    for current_seed in resolved_seeds:
+        seed_metrics: dict[str, dict[str, float]] = {}
+        for variant in ("baseline", "candidate"):
+            pred_path = Path(outputs_by_seed[current_seed][variant]["prediction_path"])
+            if sha256_file(pred_path) != outputs_by_seed[current_seed][variant]["prediction_hash"]:
+                raise CycleError(
+                    f"seed {current_seed} {variant} prediction hash changed before E evaluation"
+                )
+            seed_metrics[variant] = _evaluate_frozen_predictions(pred_path, valid_rows)
+        eval_metrics_by_seed[current_seed] = seed_metrics
+        per_seed_eval.append(
+            {
+                "seed": current_seed,
+                "baseline_primary": seed_metrics["baseline"]["primary"],
+                "candidate_primary": seed_metrics["candidate"]["primary"],
+                "baseline_metrics": seed_metrics["baseline"],
+                "candidate_metrics": seed_metrics["candidate"],
+                "baseline_prediction_sha256": outputs_by_seed[current_seed]["baseline"]["prediction_hash"],
+                "candidate_prediction_sha256": outputs_by_seed[current_seed]["candidate"]["prediction_hash"],
+            }
+        )
 
     e_wall = time.monotonic() - t_e
     record_step_telemetry(
@@ -196,12 +232,12 @@ def run_local_sandbox_cycle(
         mode="local_sandbox",
     )
 
-    # 6. Role A strict decision
-    baseline_primary = eval_metrics["baseline"]["primary"]
-    candidate_primary = eval_metrics["candidate"]["primary"]
-    delta = candidate_primary - baseline_primary
-    strict_pass = delta > epsilon
-    decision = "ACCEPT" if strict_pass else "REJECT"
+    # 6. Role A strict multi-seed statistical decision
+    decision_stats = evaluate_multi_seed_decision(
+        per_seed_eval,
+        epsilon=epsilon,
+        require_no_seed_regression=require_no_seed_regression,
+    )
     total_wall = time.monotonic() - t_start
 
     record_step_telemetry(
@@ -214,25 +250,46 @@ def run_local_sandbox_cycle(
         mode="local_sandbox",
     )
 
+    first_seed = resolved_seeds[0]
     summary = {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": "local_sandbox_synthetic" if synthetic_smoke else "local_sandbox_valid_only",
         "experiment_id": experiment_id,
         "governance_tier": tier,
         "decided_at_utc": utc_now(),
-        "seed": seed,
+        "seed": first_seed,
+        "seeds": list(resolved_seeds),
+        "seed_count": decision_stats["seed_count"],
         "max_batches": max_batches,
         "epsilon": epsilon,
-        "baseline_metrics": eval_metrics["baseline"],
-        "candidate_metrics": eval_metrics["candidate"],
-        "baseline_primary": baseline_primary,
-        "candidate_primary": candidate_primary,
-        "primary_delta": delta,
-        "strict_improvement_pass": strict_pass,
-        "decision": decision,
+        "require_no_seed_regression": require_no_seed_regression,
+        "baseline_metrics": eval_metrics_by_seed[first_seed]["baseline"],
+        "candidate_metrics": eval_metrics_by_seed[first_seed]["candidate"],
+        "baseline_primary": decision_stats["baseline_primary"],
+        "baseline_primary_std": decision_stats["baseline_primary_std"],
+        "candidate_primary": decision_stats["candidate_primary"],
+        "candidate_primary_std": decision_stats["candidate_primary_std"],
+        "primary_delta": decision_stats["primary_delta"],
+        "primary_delta_std": decision_stats["primary_delta_std"],
+        "min_seed_delta": decision_stats["min_seed_delta"],
+        "max_seed_delta": decision_stats["max_seed_delta"],
+        "mean_improvement_pass": decision_stats["mean_improvement_pass"],
+        "no_seed_regression": decision_stats["no_seed_regression"],
+        "strict_improvement_pass": decision_stats["strict_improvement_pass"],
+        "decision": decision_stats["decision"],
+        "per_seed": [
+            {
+                **stat_row,
+                "baseline_metrics": eval_row["baseline_metrics"],
+                "candidate_metrics": eval_row["candidate_metrics"],
+                "baseline_prediction_sha256": eval_row["baseline_prediction_sha256"],
+                "candidate_prediction_sha256": eval_row["candidate_prediction_sha256"],
+            }
+            for stat_row, eval_row in zip(decision_stats["per_seed"], per_seed_eval)
+        ],
         "handoff_manifest": str(handoff_manifest),
-        "baseline_prediction_sha256": outputs["baseline"]["prediction_hash"],
-        "candidate_prediction_sha256": outputs["candidate"]["prediction_hash"],
+        "baseline_prediction_sha256": outputs_by_seed[first_seed]["baseline"]["prediction_hash"],
+        "candidate_prediction_sha256": outputs_by_seed[first_seed]["candidate"]["prediction_hash"],
         "wall_time_seconds": round(total_wall, 4),
         "formal_metric_evidence": not synthetic_smoke,
         "test_access": False,

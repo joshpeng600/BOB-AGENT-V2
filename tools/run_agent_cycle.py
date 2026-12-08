@@ -24,6 +24,15 @@ from typing import Any, Mapping, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools.orchestrator import git_vcs as _git_vcs
+from tools.orchestrator.artifact_store import (
+    ArtifactStore,
+    GitHubReleaseArtifactStore,
+    LocalDirectoryArtifactStore,
+    S3ArtifactStore,
+    artifact_stores_status,
+    create_artifact_store,
+)
 from tools.orchestrator.artifacts import (
     _verify_private_store_package,
     artifact_inventory,
@@ -32,6 +41,14 @@ from tools.orchestrator.artifacts import (
     snapshot_artifacts_to_store,
     validate_campaign_data_dir,
     verify_handoff_manifest,
+)
+from tools.orchestrator.backends import (
+    AgentBackend,
+    agent_backends_status,
+    get_agent_backend,
+    list_agent_backends,
+    parse_role_backends,
+    resolve_role_backend,
 )
 from tools.orchestrator.constants import (
     CONFIG_ONLY_ALLOWED_CHANGE_TYPES,
@@ -95,6 +112,14 @@ from tools.orchestrator.prompts import (
     validate_agent_result,
 )
 from tools.orchestrator.sandbox import run_local_sandbox_cycle
+from tools.orchestrator.task_plugin import (
+    TaskAdapter,
+    TaskContract,
+    get_task_adapter,
+    list_task_adapters,
+    load_task_contract,
+    validate_task_contract,
+)
 from tools.orchestrator.telemetry import (
     aggregate_telemetry,
     extract_token_usage,
@@ -104,53 +129,21 @@ from tools.orchestrator.telemetry import (
 
 
 def repository_root(start: Path | None = None) -> Path:
-    start = (start or Path.cwd()).resolve()
-    result = run_command(("git", "rev-parse", "--show-toplevel"), cwd=start)
-    return Path(require_success(result, "git repository lookup")).resolve()
+    return _git_vcs.repository_root(start, runner=run_command)
 
 
 def require_clean_worktree(repo: Path) -> str:
-    status = require_success(
-        run_command(("git", "status", "--porcelain"), cwd=repo),
-        "git status",
-    )
-    if status:
-        raise CycleError("worktree is not clean; refusing role execution")
-    return require_success(
-        run_command(("git", "rev-parse", "HEAD"), cwd=repo), "git HEAD"
-    )
+    return _git_vcs.require_clean_worktree(repo, runner=run_command)
 
 
 def git_common_dir(worktree: Path) -> Path:
     """Return the exact writable Git metadata tree for a linked worktree."""
-
-    value = require_success(
-        run_command(
-            ("git", "rev-parse", "--path-format=absolute", "--git-common-dir"),
-            cwd=worktree,
-        ),
-        "git common-dir lookup",
-    )
-    common_dir = Path(value).resolve()
-    if not common_dir.is_dir():
-        raise CycleError(f"Git common-dir is missing: {common_dir}")
-    return common_dir
+    return _git_vcs.git_common_dir(worktree, runner=run_command)
 
 
 def git_worktree_dir(worktree: Path, common_dir: Path) -> Path:
     """Return and constrain the linked worktree's writable Git directory."""
-
-    value = require_success(
-        run_command(
-            ("git", "rev-parse", "--path-format=absolute", "--git-dir"),
-            cwd=worktree,
-        ),
-        "git worktree-dir lookup",
-    )
-    worktree_dir = Path(value).resolve()
-    if not worktree_dir.is_dir() or not _is_within(worktree_dir, common_dir):
-        raise CycleError(f"Git worktree-dir is missing or unsafe: {worktree_dir}")
-    return worktree_dir
+    return _git_vcs.git_worktree_dir(worktree, common_dir, runner=run_command)
 
 
 def role_command_environment() -> dict[str, str]:
@@ -240,86 +233,33 @@ def validate_runtime_environment(repo: Path, config: PrivateRuntimeConfig) -> No
 
 
 def safe_branch_name(role: str, experiment_id: str) -> str:
-    return f"{role}/{experiment_id}-auto"
+    return _git_vcs.safe_branch_name(role, experiment_id)
 
 
 def fast_forward_to_origin_main(worktree: Path, *, label: str) -> str:
     """Refresh a clean checkout without rebasing, resetting, or rewriting history."""
-
-    require_clean_worktree(worktree)
-    head = require_success(
-        run_command(("git", "rev-parse", "HEAD"), cwd=worktree), f"{label} HEAD"
+    return _git_vcs.fast_forward_to_origin_main(
+        worktree, label=label, runner=run_command, clean_checker=require_clean_worktree
     )
-    origin_main = require_success(
-        run_command(("git", "rev-parse", "origin/main"), cwd=worktree),
-        f"{label} origin/main",
-    )
-    if head == origin_main:
-        return head
-    ancestor = run_command(
-        ("git", "merge-base", "--is-ancestor", head, origin_main), cwd=worktree
-    )
-    if ancestor.returncode != 0:
-        raise CycleError(
-            f"{label} cannot fast-forward to origin/main; refusing rebase or reset"
-        )
-    require_success(
-        run_command(("git", "merge", "--ff-only", "origin/main"), cwd=worktree),
-        f"{label} fast-forward",
-    )
-    return require_clean_worktree(worktree)
 
 
 def sync_main_checkout(repo: Path) -> str:
-    branch = require_success(
-        run_command(("git", "branch", "--show-current"), cwd=repo),
-        "current branch lookup",
+    return _git_vcs.sync_main_checkout(
+        repo, runner=run_command, clean_checker=require_clean_worktree
     )
-    if branch != "main":
-        raise CycleError("continuous run must be launched from the clean main checkout")
-    require_success(run_command(("git", "fetch", "origin", "main"), cwd=repo), "git fetch")
-    return fast_forward_to_origin_main(repo, label="main checkout")
 
 
 def prepare_role_worktree(
     repo: Path, *, role: str, experiment_id: str, worktree_root: Path | None
 ) -> Path:
-    require_success(run_command(("git", "fetch", "origin", "main"), cwd=repo), "git fetch")
-    root = worktree_root or (
-        Path(tempfile.gettempdir())
-        / "bob-agent-cycle"
-        / hashlib.sha256(str(repo).encode("utf-8")).hexdigest()[:12]
+    return _git_vcs.prepare_role_worktree(
+        repo,
+        role=role,
+        experiment_id=experiment_id,
+        worktree_root=worktree_root,
+        runner=run_command,
+        clean_checker=require_clean_worktree,
     )
-    path = (root / experiment_id / role.lower()).resolve()
-    branch = safe_branch_name(role, experiment_id)
-    if path.exists():
-        try:
-            actual = repository_root(path)
-        except CycleError as exc:
-            raise CycleError(f"existing role worktree is invalid: {path}") from exc
-        if actual != path:
-            raise CycleError(f"existing role worktree resolves unexpectedly: {actual}")
-        fast_forward_to_origin_main(path, label=f"existing {role} role worktree")
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    branch_exists = (
-        run_command(
-            ("git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"), cwd=repo
-        ).returncode
-        == 0
-    )
-    if branch_exists:
-        raise CycleError(
-            f"local branch {branch} exists without its recorded worktree; inspect manually"
-        )
-    require_success(
-        run_command(
-            ("git", "worktree", "add", "-b", branch, str(path), "origin/main"),
-            cwd=repo,
-        ),
-        "role worktree creation",
-    )
-    return path
 
 
 def dispatch_role(
@@ -342,7 +282,9 @@ def dispatch_role(
     private_artifact_root: Path | None = None,
     governance_tier: str = "standard",
     allowed_governance_tiers: Sequence[str] = GOVERNANCE_TIERS,
+    agent_backend: str = "codex",
 ) -> dict[str, Any]:
+    backend = get_agent_backend(agent_backend)
     worktree = prepare_role_worktree(
         repo, role=role, experiment_id=experiment_id, worktree_root=worktree_root
     )
@@ -356,19 +298,31 @@ def dispatch_role(
     schema = repo / "contracts" / "agent_cycle_result.schema.json"
     last_message = role_runtime / "last_message.json"
     events = role_runtime / "events.jsonl"
-    command = build_codex_command(
-        executable=find_codex_executable(),
-        worktree=worktree,
-        schema=schema,
-        last_message=last_message,
-        session_id=resume_session,
-        git_metadata_dir=role_git_dir,
-        additional_writable_dirs=(
-            [role_worktree_git_dir, private_artifact_root]
-            if role == "B" and private_artifact_root is not None
-            else [role_worktree_git_dir]
-        ),
+    writable_dirs = (
+        [role_worktree_git_dir, private_artifact_root]
+        if role == "B" and private_artifact_root is not None
+        else [role_worktree_git_dir]
     )
+    if backend.name == "codex":
+        command = build_codex_command(
+            executable=find_codex_executable(),
+            worktree=worktree,
+            schema=schema,
+            last_message=last_message,
+            session_id=resume_session,
+            git_metadata_dir=role_git_dir,
+            additional_writable_dirs=writable_dirs,
+        )
+    else:
+        command = backend.build_command(
+            executable=backend.find_executable(),
+            worktree=worktree,
+            schema=schema,
+            last_message=last_message,
+            session_id=resume_session,
+            git_metadata_dir=role_git_dir,
+            additional_writable_dirs=writable_dirs,
+        )
     prompt = build_role_prompt(
         role=role,
         experiment_id=experiment_id,
@@ -394,8 +348,8 @@ def dispatch_role(
     )
     wall_time_seconds = time.monotonic() - started
     events.write_text(result.stdout, encoding="utf-8")
-    session_id = extract_session_id(result.stdout)
-    token_usage = extract_token_usage(result.stdout)
+    session_id = backend.extract_session_id(result.stdout)
+    token_usage = backend.extract_token_usage(result.stdout)
     if result.returncode != 0:
         record_step_telemetry(
             runtime,
@@ -405,7 +359,7 @@ def dispatch_role(
             wall_time_seconds=wall_time_seconds,
             token_usage=token_usage,
             governance_tier=governance_tier,
-            mode="codex",
+            mode=backend.name,
         )
         write_json(
             role_runtime / "stopped_manifest.json",
@@ -433,11 +387,12 @@ def dispatch_role(
         wall_time_seconds=wall_time_seconds,
         token_usage=token_usage,
         governance_tier=governance_tier,
-        mode="codex",
+        mode=backend.name,
     )
     value = dict(value)
     value["session_id"] = session_id
     value["role_worktree"] = str(worktree)
+    value["agent_backend"] = backend.name
     value["wall_time_seconds"] = round(wall_time_seconds, 4)
     value["token_usage"] = token_usage
     write_json(role_runtime / "result.json", value)
@@ -807,6 +762,11 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
                 f"artifact_root={runtime_config.artifact_root}; "
                 "the data path is train/public-valid only and hidden test is forbidden"
             )
+        role_backend_map = parse_role_backends(getattr(args, "role_backends", None))
+        default_backend = str(getattr(args, "agent_backend", "codex") or "codex")
+        selected_backend = resolve_role_backend(
+            role, default_backend=default_backend, role_backends=role_backend_map
+        )
         progress_before = repository_progress_fingerprint(repo)
         result = dispatch_role(
             repo,
@@ -827,6 +787,7 @@ def run_campaign(repo: Path, args: argparse.Namespace) -> int:
             private_artifact_root=runtime_config.artifact_root,
             governance_tier=repo_tier,
             allowed_governance_tiers=authorization.allowed_governance_tiers,
+            agent_backend=selected_backend.name,
         )
         role_worktree = Path(result["role_worktree"])
         produced_head = require_clean_worktree(role_worktree)
@@ -1012,6 +973,15 @@ def build_parser() -> argparse.ArgumentParser:
             "required for --action run unless BOB_AGENT_LOCAL_CONFIG is set"
         ),
     )
+    parser.add_argument(
+        "--agent-backend",
+        default="codex",
+        help="default agent backend (codex, claude, gemini, http_api)",
+    )
+    parser.add_argument(
+        "--role-backends",
+        help="optional per-role backend overrides, for example A=claude,B=codex,E=gemini",
+    )
     # Local lightweight sandbox-run options
     parser.add_argument("--experiment-spec", type=Path, help="experiment spec JSON for sandbox-run")
     parser.add_argument("--baseline-config", type=Path, help="baseline config JSON for sandbox-run")
@@ -1159,6 +1129,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise CycleError(
                 "--allow-real-valid is valid only for B with recorded gate status ALLOWED"
             )
+        role_backend_map = parse_role_backends(getattr(args, "role_backends", None))
+        selected_backend = resolve_role_backend(
+            role,
+            default_backend=str(getattr(args, "agent_backend", "codex") or "codex"),
+            role_backends=role_backend_map,
+        )
         result = dispatch_role(
             repo,
             runtime,
@@ -1169,6 +1145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             worktree_root=args.worktree_root,
             resume_session=args.resume_session,
             governance_tier=report["governance_tier"],
+            agent_backend=selected_backend.name,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         role_worktree = Path(result["role_worktree"])

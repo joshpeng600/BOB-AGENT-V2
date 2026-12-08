@@ -195,6 +195,20 @@ def main() -> int:
             except json.JSONDecodeError as exc:
                 failures.append(f"{interventions.relative_to(ROOT)}:{line_number}: invalid JSONL: {exc}")
 
+    task_contract_path = ROOT / "governance" / "task_contract.json"
+    if task_contract_path.exists():
+        try:
+            task_doc = json.loads(task_contract_path.read_text(encoding="utf-8"))
+            if not isinstance(task_doc, dict):
+                failures.append("governance/task_contract.json: must be a JSON object")
+            else:
+                if task_doc.get("test_access_allowed") is not False:
+                    failures.append("governance/task_contract.json: test_access_allowed must be false")
+                if str(task_doc.get("evaluation_split", "")).lower() == "test":
+                    failures.append("governance/task_contract.json: evaluation_split must not be test")
+        except (OSError, json.JSONDecodeError) as exc:
+            failures.append(f"governance/task_contract.json: invalid JSON: {exc}")
+
     toml_paths = sorted((ROOT / ".codex").rglob("*.toml"))
     if toml_paths and tomllib is None:
         failures.append(".codex/*.toml: Python 3.11+ tomllib is required to validate TOML files")

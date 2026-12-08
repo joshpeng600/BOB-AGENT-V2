@@ -8,10 +8,13 @@ import unittest
 from pathlib import Path
 
 from tools.control_tower import (
+    build_authorization_preview,
     collect_overview,
     export_static_dashboard,
     render_dashboard_html,
+    run_sandbox_from_payload,
 )
+from tools.orchestrator.constants import CycleError
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +61,58 @@ class ControlTowerTests(unittest.TestCase):
             overview = collect_overview(fake_repo, live_server=False)
             self.assertFalse(overview["protected_files"]["all_ok"])
             self.assertEqual(overview["protected_files"]["verified_count"], 6)
+
+    def test_overview_includes_task_contract_platform_and_workbench_files(self):
+        overview = collect_overview(REPO_ROOT, live_server=False)
+        self.assertEqual(overview["task_contract"]["task_id"], "kuairand_within_user_ranking")
+        self.assertIn("codex", overview["platform"]["agent_backends"])
+        self.assertIn("claude", overview["platform"]["agent_backends"])
+        self.assertIn("local_dir", overview["platform"]["artifact_stores"])
+        self.assertIn("experiments/exp_002.json", overview["available_files"]["experiment_specs"])
+
+    def test_authorization_preview_validates_and_rejects_invalid_ranges(self):
+        preview = build_authorization_preview(
+            REPO_ROOT,
+            {
+                "experiment_ids": "exp_003,exp_004",
+                "max_completed_experiments": 2,
+                "max_role_steps": 12,
+                "allowed_governance_tiers": ["config_only"],
+            },
+        )
+        self.assertTrue(preview["valid"])
+        self.assertFalse(preview["test_access"])
+        self.assertEqual(len(preview["authorization_hash"]), 64)
+        self.assertEqual(
+            preview["bounded_campaign_authorization"]["allowed_governance_tiers"],
+            ["config_only"],
+        )
+        audit_line = json.loads(preview["manual_intervention_jsonl"])
+        self.assertEqual(audit_line["authorization_hash"], preview["authorization_hash"])
+        self.assertFalse(audit_line["test_access"])
+
+        # Non-consecutive experiment IDs fail closed
+        with self.assertRaisesRegex(CycleError, "consecutive"):
+            build_authorization_preview(
+                REPO_ROOT,
+                {
+                    "experiment_ids": "exp_003,exp_005",
+                    "max_completed_experiments": 2,
+                    "max_role_steps": 12,
+                },
+            )
+
+    def test_sandbox_payload_blocks_path_traversal(self):
+        with self.assertRaisesRegex(CycleError, "inside the repository"):
+            run_sandbox_from_payload(
+                REPO_ROOT,
+                {
+                    "experiment_spec": "../outside.json",
+                    "baseline_config": "configs/approved/exp_001.json",
+                    "candidate_config": "configs/candidates/bpr_fm_neg2.json",
+                    "data_dir": "/tmp",
+                },
+            )
 
 
 if __name__ == "__main__":

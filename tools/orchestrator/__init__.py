@@ -1,5 +1,13 @@
 """Modular orchestrator package for BOB-Agent cycle control, telemetry, and local sandbox."""
 
+from .artifact_store import (
+    ArtifactStore,
+    GitHubReleaseArtifactStore,
+    LocalDirectoryArtifactStore,
+    S3ArtifactStore,
+    artifact_stores_status,
+    create_artifact_store,
+)
 from .artifacts import (
     artifact_inventory,
     create_handoff_manifest,
@@ -7,6 +15,19 @@ from .artifacts import (
     snapshot_artifacts_to_store,
     validate_campaign_data_dir,
     verify_handoff_manifest,
+)
+from .backends import (
+    AgentBackend,
+    ClaudeCodeBackend,
+    CodexCLIBackend,
+    GeminiCLIBackend,
+    OpenAICompatibleBackend,
+    agent_backends_status,
+    get_agent_backend,
+    list_agent_backends,
+    parse_role_backends,
+    register_agent_backend,
+    resolve_role_backend,
 )
 from .constants import (
     CONFIG_ONLY_ALLOWED_CHANGE_TYPES,
@@ -68,6 +89,18 @@ from .prompts import (
     validate_agent_result,
 )
 from .sandbox import run_local_sandbox_cycle
+from .task_plugin import (
+    DEFAULT_TASK_CONTRACT_PATH,
+    KuaiRandRankingAdapter,
+    TabularBinaryAUCAdapter,
+    TaskAdapter,
+    TaskContract,
+    get_task_adapter,
+    list_task_adapters,
+    load_task_contract,
+    register_task_adapter,
+    validate_task_contract,
+)
 from .telemetry import (
     aggregate_telemetry,
     extract_token_usage,

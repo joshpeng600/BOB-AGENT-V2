@@ -108,16 +108,19 @@ coordinator. Its currently implemented actions are:
 | `watch-pr` | Inspect a PR and the four required checks | Read-only unless `--auto-merge` is explicitly supplied |
 | `handoff` | Hash large local artifacts for private transfer | Writes an ignored handoff manifest |
 
-### Control Tower UI
+### Control Tower Workbench & Platform Plugins
 
-Inspect repository state, protected `starter/` SHA-256 verification, tiered role pipelines, champion trajectory charts, telemetry, and governance audit logs with zero extra web dependencies:
+Inspect repository state, live protected `starter/` SHA-256 verification, tiered role pipelines (`standard` 7-step vs `config_only` 4-step), champion trajectory charts, multi-seed telemetry, pluggable `AgentBackend` (`codex` / `claude` / `gemini` / `http_api`), cross-host `ArtifactStore` (`file://` / `s3://` / `gh-release://`), declarative `governance/task_contract.json` (`TaskAdapter`), and interactive Human Gate Authorization / Local Sandbox tools with zero extra web dependencies:
 
 ```bash
-# Export a standalone offline HTML dashboard
+# Export a standalone offline HTML workbench snapshot
 python tools/control_tower.py --export artifacts/control_tower.html
 
-# Or launch a live local dashboard server
+# Launch the interactive local Control Tower server (GET /api/overview, POST /api/authorization-preview, POST /api/sandbox-run)
 python tools/control_tower.py --serve --port 8765
+
+# Route different roles to different AgentBackends
+python tools/run_agent_cycle.py --action step --execute --agent-backend codex --role-backends A=claude,E=gemini
 ```
 
 ## Safety model

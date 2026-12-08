@@ -160,9 +160,15 @@ See [Evaluation contract](docs/EVALUATION_CONTRACT.md) for exact rejection rules
 
 Formal experiments use the KuaiRand-Pure data layout expected by
 `starter/data.py`. Obtain the dataset from its official distribution and place it
-outside Git in one of the ignored data locations described by the runner. Never
-commit downloaded data. The quick start and three-minute demo do not require
-KuaiRand or any real user records.
+outside Git in `data/` (already gitignored). Never commit downloaded data. The
+quick start and three-minute demo do not require KuaiRand or any real user records.
+
+To verify environment, dataset, credentials, and `exp_003` (`same_user_infonce`,
+`config_only` governance tier) readiness in one command:
+
+```bash
+python3 tools/env_readiness.py
+```
 
 ## Technology
 

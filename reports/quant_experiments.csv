@@ -1,8 +1,9 @@
-experiment_id,name,decision,canary_passed,net_sharpe,net_sharpe_delta,rank_ic,icir,annual_return,max_drawdown,daily_turnover,wall_time_seconds,manual_interventions,single_change
-qexp_000,baseline_mom_20d,BASELINE,True,-2.094926,0.0,-0.014441,-0.049017,-0.110279,0.192409,0.380526,0.1629,0,"baseline: 20-day cross-sectional momentum (T+1, 10bps cost)"
-qexp_001,short_term_reversal_5d,REJECT,True,-2.640342,-0.545416,0.017324,0.049497,-0.152689,0.243046,0.680177,0.1445,0,factor: mom_20d -> rev_5d (short-horizon liquidity mean-reversion)
-qexp_002,jegadeesh_titman_12m_skip1m,KEEP,True,-1.176828,0.918098,0.008483,0.023264,-0.080864,0.124754,0.161272,0.1274,0,horizon: 20d -> 252d-skip-21d classic 12m-1m cross-asset momentum
-qexp_003,canary_negative_control_leaky,REJECT_LOOKAHEAD,False,,,,,,,,0.0381,0,negative control: deliberately leaky t+1 signal to verify Role E Canary
-qexp_004,vol_scaled_120d_trend,REJECT,True,-2.02498,-0.848152,-0.016198,-0.053269,-0.105215,0.151114,0.181,0.2312,0,factor: add risk-adjusted 120d volatility-scaled momentum (60d vol)
-qexp_005,walk_forward_ridge_multifactor,KEEP,True,0.133336,1.310164,0.023223,0.072903,0.004469,0.056408,0.065146,1.0434,0,"model: Walk-Forward L2 Ridge combiner over 4 orthogonal causal factors (EMA=10, buffer=0.35)"
-qexp_006,turnover_buffered_12m_skip1m,REJECT,True,-0.923986,-1.057322,0.00519,0.014301,-0.058836,0.114379,0.0364,0.2691,0,execution: add causal EMA(span=10) + 0.35 rebalance buffer to 12m-1m momentum
+experiment_id,name,decision,canary_passed,net_sharpe,deflated_sharpe_ratio,net_sharpe_delta,rank_ic,icir,annual_return,max_drawdown,market_beta,daily_turnover,weighting_mode,tokens,wall_time_seconds,manual_interventions,single_change
+qexp_000,baseline_mom_20d,BASELINE,True,-2.094926,0.021251,0.0,-0.014441,-0.049017,-0.110279,0.192409,-0.048615,0.380526,equal,0,0.1894,0,"baseline: 20-day cross-sectional momentum (T+1, equal-weight, 10bps cost)"
+qexp_001,short_term_reversal_5d,REJECT,True,-2.640342,0.000144,-0.545416,0.017324,0.049497,-0.152689,0.243046,0.064473,0.680177,equal,0,0.1783,0,factor: mom_20d -> rev_5d (short-horizon liquidity mean-reversion)
+qexp_002,jegadeesh_titman_12m_skip1m,KEEP,True,-1.176828,0.007718,0.918098,0.008483,0.023264,-0.080864,0.124754,0.143641,0.161272,equal,0,0.1564,0,horizon: 20d -> 252d-skip-21d classic 12m-1m cross-asset momentum
+qexp_003,canary_negative_control_leaky,REJECT_LOOKAHEAD,False,,,,,,,,,,,0,0.0462,0,negative control: deliberately leaky t+1 signal to verify Role E Canary
+qexp_004,vol_scaled_120d_trend,REJECT,True,-2.02498,0.000316,-0.848152,-0.016198,-0.053269,-0.105215,0.151114,0.079876,0.181,equal,0,0.2791,0,factor: add risk-adjusted 120d volatility-scaled momentum (60d vol)
+qexp_005,walk_forward_ridge_multifactor,KEEP,True,0.133336,0.132094,1.310164,0.023223,0.072903,0.004469,0.056408,0.088787,0.065146,equal,0,1.24,0,"model: Walk-Forward L2 Ridge combiner over 4 orthogonal causal factors (EMA=10, buffer=0.35)"
+qexp_006,turnover_buffered_12m_skip1m,REJECT,True,-0.923986,0.006619,-1.057322,0.00519,0.014301,-0.058836,0.114379,0.146721,0.0364,equal,0,0.3265,0,execution: add causal EMA(span=10) + 0.35 rebalance buffer to 12m-1m momentum
+qexp_007,inv_vol_crash_protected_ridge,KEEP,True,0.60587,0.221691,0.472534,0.028152,0.088517,0.027137,0.060192,0.118418,0.098594,inv_vol,0,1.9311,0,portfolio+regime: switch to causal inverse-volatility risk-parity weighting + Daniel-Moskowitz crash-protected 12m momentum

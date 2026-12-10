@@ -1,17 +1,33 @@
-# BOB-Agent
+# BOB-Agent V2 & BOB-Quant
 
-**A safety-gated five-agent platform for reproducible recommender-system experiments.**
+**A safety-gated, pluggable multi-agent platform for reproducible ML & quantitative alpha research.**
 
-BOB-Agent turns a recommendation experiment into a reviewable workflow: propose one
-hypothesis, implement it within a role boundary, run a bounded synthetic check,
-train on public validation data only after an explicit gate, evaluate independently,
-accept or reject the result, and retain the best verified champion.
+BOB-Agent V2 turns iterative ML and quantitative strategy research into a strictly auditable,
+fail-closed engineering loop: propose one falsifiable hypothesis (via deterministic rules or
+multi-LLM backends), run automated anti-leakage verification, evaluate out-of-sample with
+SHA-256 locked evaluators, apply multi-seed / multi-fold statistical promotion gates, and
+inspect everything in an interactive **Control Tower Workbench**.
 
-The project addresses a practical failure mode in recommender-system research:
-iterations are slow, experimental roles blur together, leakage is easy, and a
-regressing model can look attractive when provenance is incomplete. BOB-Agent makes
-the hypothesis, code, configuration, data boundary, commit, hashes, evaluation, and
-decision part of one auditable trail.
+### Dual-Domain Verified Benchmarks (`test_access=false` everywhere)
+
+| Domain / Task | Baseline | Verified Champion | Key Improvement | Anti-Leakage & Integrity |
+| :--- | :--- | :--- | :--- | :--- |
+| **RecSys Ranking** (`kuairand_within_user_ranking`) | Pointwise FM (`0.6015` valid primary) | `exp_001` Same-User BPR (`0.6039`, `exp_003` InfoNCE multi-seed ready) | `+0.0024` primary (`> ε=0.002`) | 7/7 `starter/` SHA-256 locked + causal rolling features |
+| **Quant Alpha** (`quant_cross_sectional_alpha`, 25 US ETFs, T+1, 10 bps) | `qexp_000` 20d Momentum (Net Sharpe `-2.095`, MDD `19.24%`, Turn `38.1%/d`) | `qexp_007` Inv-Vol Crash-Protected Walk-Forward Ridge (Net Sharpe **`+0.606`**, DSR `0.222`, Beta `+0.12`, MDD **`6.02%`**, Turn **`9.9%/d`**) | **`+2.701` OOS Net Sharpe**, MDD `-13.2%`, Turnover `-74%` | 2/2 Quant evaluator/canary SHA-256 locked + automated future-perturbation Canary (`qexp_003` leaky control auto-blocked) |
+
+### V2 Platform Architecture
+
+```mermaid
+flowchart TD
+    UI["Control Tower Workbench<br/>(HTTP CSRF/413 Hardened + Live Quant & Sandbox Lab)"] --> Orch["Tiered Governance Orchestrator<br/>(7-Step Standard / 4-Step config_only Fast-Track)"]
+    Orch --> Backends["Pluggable AgentBackend<br/>(codex / claude / gemini / http_api)"]
+    Orch --> Store["SHA-256 ArtifactStore<br/>(file:// · s3:// · gh-release://)"]
+    Orch --> Tasks["TaskContract + TaskAdapter Registry"]
+    Tasks --> RecSys["KuaiRand RecSys Plugin<br/>(Sparse FM / NFM / InfoNCE / LightGBM / DeepFM)"]
+    Tasks --> Quant["BOB-Quant Alpha Plugin<br/>(Canary Auditor · T+1 10bps · Walk-Forward · DSR · Risk-Parity)"]
+    RecSys --> Gate["Role E Immutable Evaluator (SHA-256 Locked) + GitHub 4/4 CI Gate"]
+    Quant --> Gate
+```
 
 ## What the system does
 
@@ -176,27 +192,33 @@ To prove that `BOB-AGENT-V2`'s governance engine generalizes beyond recommender 
 the repository ships a full quantitative finance vertical plugin (`quant_cross_sectional_alpha`
 in `src/quant/` and `governance/quant_task_contract.json`) featuring:
 
+- **SHA-256 Locked Quant Referee (`governance/quant_protected_files.json`)**: pins
+  `src/quant/evaluator.py` and `src/quant/canary.py`, enforced both before every campaign
+  and inside GitHub Actions `contracts` CI;
 - **Automated Look-Ahead Bias Canary (`src/quant/canary.py`)**: perturbs all future OHLCV
   bars after probe timestamps and fails closed (`REJECT_LOOKAHEAD`) if any historical
   factor/signal changes;
-- **Strict T+1 Execution & Cost Accounting (`src/quant/evaluator.py`)**: 3-fold Walk-Forward
-  out-of-sample evaluation with 10 bps one-way transaction costs, turnover limits, max
-  drawdown guardrails, and locked holdout (`test_access=false`);
-- **Zero-Intervention Autonomous Campaign (`tools/quant_research_loop.py`)**: reproduces a
-  real 7-iteration campaign on 25 public US ETFs (`2018–2024`, holdout `2024-07..2025-12`
-  locked), improving OOS Net Sharpe from `-2.095` (`mom_20d` baseline) to `+0.133`
-  (`walk_forward_ridge_multifactor`, `ΔSharpe=+2.228`), cutting Max Drawdown from `19.24%`
-  to `5.64%` and daily turnover from `38.1%` to `6.5%`, while automatically catching and
-  blocking a leaky control (`qexp_003`).
+- **Institutional Risk & Statistical Rigor (`src/quant/evaluator.py`)**: strict T+1
+  execution, 10 bps one-way transaction costs, causal Inverse-Volatility risk-parity
+  weighting, **Bailey–López de Prado Deflated Sharpe Ratio (DSR)** for multiple-testing
+  correction, SPY **Market Beta** neutrality check, and locked holdout (`test_access=false`);
+- **Dual-Mode Strategist (`--planner rule|llm`)**: deterministic 8-iteration campaign OR
+  live LLM strategist (`src/quant/planner.py`) proposing structured JSON hypotheses with
+  schema repair retries and token tracking;
+- **Verified Real-Market Results (25 US ETFs, 2018–2024, holdout `2024-07..2025-12` locked)**:
+  `qexp_007` (`inv_vol_crash_protected_ridge`) lifts 3-fold OOS Net Sharpe from `-2.095`
+  (`mom_20d` baseline) to **`+0.606`** (`ΔSharpe=+2.701`, `DSR=0.222`, `RankIC=+0.0282`,
+  `Beta=+0.118`), cuts Max Drawdown from `19.24%` to `6.02%` and daily turnover from
+  `38.1%` to `9.9%`, while automatically blocking a leaky control (`qexp_003`).
 
 ```bash
 # 1. Fetch 25 public US multi-asset ETF daily OHLCV CSVs into gitignored data/quant/
 python3 tools/quant_fetch_data.py --output-dir data/quant
 
-# 2. Run the 0-intervention Walk-Forward + Canary research loop (or --synthetic offline)
+# 2. Run the 0-intervention campaign (rule mode, or --planner llm --agent-backend http_api)
 python3 tools/quant_research_loop.py --data-dir data/quant
 
-# 3. Inspect both KuaiRand RecSys and BOB-Quant equity curves in Control Tower
+# 3. Launch Control Tower with Live Quant Factor & Canary Lab (POST /api/quant-backtest)
 python3 tools/control_tower.py --serve --port 8765
 ```
 

@@ -334,6 +334,77 @@ class QuantProTests(unittest.TestCase):
             with self.assertRaises(CycleError):
                 strategist.propose(eda={"n_assets": 25}, history=[], experiment_id="qexp_001")
 
+    def test_llm_strategist_normalizes_single_factor_list_and_blocks_duplicate_strategy(self):
+        # Single-element factors list normalizes cleanly for single_factor
+        normalized = validate_quant_proposal(
+            {
+                "name": "single_list_norm",
+                "single_change": "use mom_252d_skip21",
+                "hypothesis": "test normalization",
+                "strategy": {"kind": "single_factor", "factors": ["mom_252d_skip21"], "ema_span": 5},
+            },
+            experiment_id="qexp_001",
+        )
+        self.assertEqual(normalized["strategy"]["factor"], "mom_252d_skip21")
+
+        # Duplicate strategy proposal triggers automatic retry
+        prior = [
+            {
+                "experiment_id": "qexp_000",
+                "name": "baseline_mom_20d",
+                "decision": "BASELINE",
+                "canary_audit": {"passed": True},
+                "metrics": {"net_sharpe": -2.0, "rank_ic": -0.01, "max_drawdown": 0.19, "daily_turnover": 0.38},
+                "strategy": {
+                    "kind": "single_factor",
+                    "factor": "mom_20d",
+                    "ema_span": 1,
+                    "rebalance_buffer": 0.0,
+                    "weighting_mode": "equal",
+                },
+            }
+        ]
+        calls = {"n": 0}
+
+        def _dup_then_fresh(prompt: str) -> tuple[str, dict[str, int]]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    json.dumps(
+                        {
+                            "name": "dup_baseline",
+                            "single_change": "same as baseline",
+                            "hypothesis": "duplicate test",
+                            "strategy": prior[0]["strategy"],
+                        }
+                    ),
+                    {"input_tokens": 50, "output_tokens": 20, "total_tokens": 70},
+                )
+            return (
+                json.dumps(
+                    {
+                        "name": "fresh_inv_vol",
+                        "single_change": "switch to crash_protected_mom_12m",
+                        "hypothesis": "novel causal hypothesis",
+                        "strategy": {
+                            "kind": "single_factor",
+                            "factor": "crash_protected_mom_12m",
+                            "ema_span": 10,
+                            "rebalance_buffer": 0.30,
+                            "weighting_mode": "inv_vol",
+                        },
+                    }
+                ),
+                {"input_tokens": 60, "output_tokens": 30, "total_tokens": 90},
+            )
+
+        strat = LLMQuantStrategist(backend_name="http_api", invoker=_dup_then_fresh, max_retries=2)
+        prop, tel = strat.propose(eda={"n_assets": 25}, history=prior, experiment_id="qexp_001")
+        self.assertEqual(prop["name"], "fresh_inv_vol")
+        self.assertEqual(tel["attempts"], 2)
+        self.assertEqual(tel["total_tokens"], 160)
+        self.assertIn("duplicate strategy", tel["recovery_events"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

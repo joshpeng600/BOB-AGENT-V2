@@ -383,3 +383,113 @@ class LLMQuantStrategist:
         raise ProposalValidationError(
             f"LLM strategist failed after {attempts} attempts: {repair_error}"
         )
+
+
+def build_oneshot_plan_prompt(
+    *,
+    eda: Mapping[str, Any],
+    baseline_record: Mapping[str, Any],
+    n_proposals: int,
+    available_factors: Sequence[str] = CAUSAL_FACTOR_CATALOG,
+    repair_error: str | None = None,
+) -> str:
+    """Build prompt asking the same LLM to write ALL N proposals upfront without feedback."""
+    compact_base = {
+        "experiment_id": baseline_record["experiment_id"],
+        "name": baseline_record["name"],
+        "net_sharpe": baseline_record["metrics"]["net_sharpe"],
+        "rank_ic": baseline_record["metrics"]["rank_ic"],
+        "max_drawdown": baseline_record["metrics"]["max_drawdown"],
+        "daily_turnover": baseline_record["metrics"]["daily_turnover"],
+        "strategy": baseline_record["strategy"],
+    }
+    lines = [
+        "You are Role A/D Quant Research Strategist inside BOB-Quant (One-Shot Planning Control Arm).",
+        f"Without seeing any future experimental outcomes, design a COMPLETE sequence of {n_proposals} DISTINCT, strictly causal cross-sectional ETF alpha experiments upfront.",
+        "Hard rules: NEVER use future information; test set is locked (test_access=false); optimize net-of-cost OOS Sharpe across Walk-Forward folds while controlling turnover and drawdown.",
+        f"Available causal factors: {list(available_factors)}",
+        f"Supported strategy kinds: {list(SUPPORTED_STRATEGY_KINDS)}",
+        f"Supported weighting_mode: {list(VALID_WEIGHTING_MODES)} (equal or inv_vol risk-parity)",
+        f"Train-only EDA: {json.dumps(eda, ensure_ascii=False)}",
+        f"Baseline result: {json.dumps(compact_base, ensure_ascii=False)}",
+        f'Return ONLY a valid JSON object: {{"proposals": [ ... exactly {n_proposals} objects ... ]}}',
+        "Each proposal object must have keys: name, single_change, hypothesis, reasoning, strategy.",
+        "Exact strategy schemas by kind:",
+        '  1) single_factor: {"kind": "single_factor", "factor": "<one_factor_from_list>", "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+        '  2) weighted_blend: {"kind": "weighted_blend", "weights": {"mom_252d_skip21": 0.6, "crash_protected_mom_12m": 0.4}, "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+        '  3) walk_forward_ridge: {"kind": "walk_forward_ridge", "factors": ["mom_252d_skip21", "crash_protected_mom_12m"], "ridge_alpha": 40.0, "horizon": 10, "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+    ]
+    if repair_error:
+        lines.append(
+            f"Your previous batch failed validation with error: {repair_error}. "
+            f"Return ONLY valid JSON with key 'proposals' containing {n_proposals} distinct valid proposals."
+        )
+    return "\n".join(lines)
+
+
+class LLMOneShotPlanner(LLMQuantStrategist):
+    """Control-arm strategist: writes an entire N-step plan upfront without seeing intermediate results."""
+
+    def propose_plan(
+        self,
+        *,
+        eda: Mapping[str, Any],
+        baseline_record: Mapping[str, Any],
+        n_proposals: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        repair_error: str | None = None
+        total_tokens = 0
+        input_tokens = 0
+        output_tokens = 0
+        attempts = 0
+        recovery_events: list[str] = []
+        base_key = json.dumps(baseline_record.get("strategy", {}), sort_keys=True)
+
+        for attempt in range(self.max_retries + 1):
+            attempts = attempt + 1
+            prompt = build_oneshot_plan_prompt(
+                eda=eda,
+                baseline_record=baseline_record,
+                n_proposals=n_proposals,
+                repair_error=repair_error,
+            )
+            raw_text, usage = self._call_backend(prompt)
+            total_tokens += int(usage.get("total_tokens", 0))
+            input_tokens += int(usage.get("input_tokens", 0))
+            output_tokens += int(usage.get("output_tokens", 0))
+            try:
+                parsed = extract_json_object(raw_text)
+                raw_list = parsed.get("proposals")
+                if not isinstance(raw_list, list) or len(raw_list) < 1:
+                    raise ProposalValidationError("JSON must include a non-empty 'proposals' list")
+                validated: list[dict[str, Any]] = []
+                seen_keys = {base_key}
+                for idx, entry in enumerate(raw_list[:n_proposals], start=1):
+                    item = validate_quant_proposal(entry, experiment_id=f"qexp_{idx:03d}")
+                    key = json.dumps(item["strategy"], sort_keys=True)
+                    if key in seen_keys:
+                        raise ProposalValidationError(
+                            f"proposal {idx} duplicates an earlier strategy in the one-shot plan"
+                        )
+                    seen_keys.add(key)
+                    validated.append(item)
+                if len(validated) < n_proposals:
+                    raise ProposalValidationError(
+                        f"expected {n_proposals} proposals, got {len(validated)}"
+                    )
+                return validated, {
+                    "planner_mode": "llm_oneshot",
+                    "llm_backend": self.backend_name,
+                    "attempts": attempts,
+                    "recovery_events": recovery_events,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": total_tokens,
+                }
+            except ProposalValidationError as exc:
+                repair_error = str(exc)
+                recovery_events.append(f"oneshot attempt {attempts} rejected: {repair_error}")
+
+        raise ProposalValidationError(
+            f"LLM one-shot planner failed after {attempts} attempts: {repair_error}"
+        )

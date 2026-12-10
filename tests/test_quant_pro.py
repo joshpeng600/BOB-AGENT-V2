@@ -3,12 +3,15 @@ and Interactive Control Tower Live Quant Factor & Canary Lab."""
 from __future__ import annotations
 
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 import shutil
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -257,6 +260,79 @@ class QuantProTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_llm_strategist_real_http_api_transport_and_missing_key_handling(self):
+        class _MockOpenAIHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                reply = {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "name": "http_api_live_proposal",
+                                        "single_change": "test live OpenAI-compatible HTTP transport",
+                                        "hypothesis": "Verify real HTTP transport parses proposal and tokens.",
+                                        "reasoning": "End-to-end HTTP transport verification.",
+                                        "strategy": {
+                                            "kind": "single_factor",
+                                            "factor": "mom_252d_skip21",
+                                            "ema_span": 10,
+                                            "rebalance_buffer": 0.30,
+                                            "weighting_mode": "inv_vol",
+                                        },
+                                    }
+                                )
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 111, "completion_tokens": 44, "total_tokens": 155},
+                }
+                body = json.dumps(reply).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "BOB_AGENT_API_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                    "BOB_AGENT_API_KEY": "test-key",
+                },
+                clear=False,
+            ):
+                strategist = LLMQuantStrategist(backend_name="http_api", repo_root=REPO_ROOT)
+                proposal, telemetry = strategist.propose(
+                    eda={"n_assets": 25}, history=[], experiment_id="qexp_001"
+                )
+                self.assertEqual(proposal["name"], "http_api_live_proposal")
+                self.assertEqual(telemetry["total_tokens"], 155)
+                self.assertEqual(telemetry["input_tokens"], 111)
+                self.assertEqual(telemetry["output_tokens"], 44)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+        # Missing credentials should return a clean CycleError, never AttributeError
+        with mock.patch.dict(os.environ, {}, clear=True):
+            from tools.orchestrator.constants import CycleError
+
+            strategist = LLMQuantStrategist(backend_name="http_api", repo_root=REPO_ROOT)
+            with self.assertRaises(CycleError):
+                strategist.propose(eda={"n_assets": 25}, history=[], experiment_id="qexp_001")
 
 
 if __name__ == "__main__":

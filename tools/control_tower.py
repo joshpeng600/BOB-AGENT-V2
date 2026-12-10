@@ -671,6 +671,10 @@ def export_static_dashboard(repo: Path, output_path: Path) -> Path:
     return output_path
 
 
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def create_control_tower_server(
     repo: Path, host: str = "127.0.0.1", port: int = 8765
 ) -> ThreadingHTTPServer:
@@ -766,12 +770,26 @@ def create_control_tower_server(
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _ReusableThreadingHTTPServer((host, port), Handler)
 
 
 def serve_control_tower(repo: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
-    server = create_control_tower_server(repo, host=host, port=port)
-    print(f"BOB-Agent Control Tower running at http://{host}:{port} (Ctrl+C to stop)")
+    server: ThreadingHTTPServer | None = None
+    bound_port = port
+    for candidate in range(port, port + 20):
+        try:
+            server = create_control_tower_server(repo, host=host, port=candidate)
+            bound_port = int(server.server_address[1])
+            break
+        except OSError:
+            if port == 0:
+                raise
+            continue
+    if server is None:
+        raise OSError(f"Unable to bind Control Tower on {host}:{port}-{port + 19}")
+    if bound_port != port:
+        print(f"Port {port} is already in use; switched automatically to port {bound_port}.")
+    print(f"BOB-Agent Control Tower running at http://{host}:{bound_port} (Ctrl+C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -647,16 +647,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[1]
-    summary = run_quant_campaign(
-        repo_root,
-        data_dir=args.data_dir,
-        synthetic=args.synthetic,
-        synthetic_seed=args.seed,
-        persist_outputs=not args.no_persist,
-        planner_mode=args.planner,
-        agent_backend=args.agent_backend,
-        max_iterations=args.max_iterations,
-    )
+    try:
+        summary = run_quant_campaign(
+            repo_root,
+            data_dir=args.data_dir,
+            synthetic=args.synthetic,
+            synthetic_seed=args.seed,
+            persist_outputs=not args.no_persist,
+            planner_mode=args.planner,
+            agent_backend=args.agent_backend,
+            max_iterations=args.max_iterations,
+        )
+    except Exception as exc:
+        print(f"QUANT_CAMPAIGN=BLOCKED\nERROR={exc}\ntest_access=false", file=sys.stderr)
+        return 2
     print(f"=== BOB-Quant Campaign Complete ({summary['data_source']}, planner={summary['planner_mode']}) ===")
     print(
         f"Protected Quant Files: {'PASS' if summary['protected_quant_files']['all_ok'] else 'FAIL'} "

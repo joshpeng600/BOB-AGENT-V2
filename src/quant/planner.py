@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.factors import REGISTERED_FACTORS
 from tools.orchestrator.backends import get_agent_backend
+from tools.orchestrator.constants import CycleError
 from tools.orchestrator.telemetry import extract_token_usage
 
 
@@ -205,20 +210,98 @@ class LLMQuantStrategist:
         self.max_retries = max(0, int(max_retries))
         self._invoker = invoker
 
+    def _invoke_http_api(self, prompt: str) -> tuple[str, dict[str, int]]:
+        api_key = (
+            os.environ.get("BOB_AGENT_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
+        ).strip()
+        base_url = (
+            os.environ.get("BOB_AGENT_API_BASE_URL")
+            or ("https://api.openai.com/v1" if api_key else "")
+        ).strip().rstrip("/")
+        if not base_url:
+            raise CycleError(
+                "http_api planner requires OPENAI_API_KEY (or BOB_AGENT_API_BASE_URL + BOB_AGENT_API_KEY). "
+                "Export your key or use --planner rule for offline deterministic mode."
+            )
+        model = os.environ.get("BOB_AGENT_API_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
+        url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        body = json.dumps(
+            {
+                "model": model,
+                "temperature": 0.2,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "You are a strict quantitative research strategist. Reply with valid JSON only.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+            }
+        ).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise CycleError(f"http_api returned HTTP {exc.code}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise CycleError(f"http_api request failed: {exc}") from exc
+
+        choices = data.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0], Mapping):
+            msg = choices[0].get("message") or {}
+            content = str(msg.get("content", ""))
+        raw_usage = data.get("usage") or {}
+        in_tok = int(raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens") or 0)
+        out_tok = int(raw_usage.get("completion_tokens") or raw_usage.get("output_tokens") or 0)
+        tot_tok = int(raw_usage.get("total_tokens") or (in_tok + out_tok))
+        return content, {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "total_tokens": tot_tok,
+        }
+
     def _call_backend(self, prompt: str) -> tuple[str, dict[str, int]]:
         if self._invoker is not None:
             return self._invoker(prompt)
         backend = get_agent_backend(self.backend_name)
+        if backend.name == "http_api":
+            return self._invoke_http_api(prompt)
+
+        executable = backend.find_executable()
         with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "proposal.json"
-            result = backend.invoke(
-                prompt=prompt,
+            tmp_dir = Path(tmp)
+            schema_path = tmp_dir / "proposal_schema.json"
+            schema_path.write_text("{}", encoding="utf-8")
+            out_path = tmp_dir / "proposal.json"
+            cmd = backend.build_command(
+                executable=executable,
                 worktree=self.repo_root,
-                output_last_message=out_path,
-                resume_session=None,
+                schema=schema_path,
+                last_message=out_path,
+                session_id=None,
             )
-            raw = out_path.read_text(encoding="utf-8") if out_path.is_file() else result.stdout
-            usage = extract_token_usage(result.stdout)
+            proc = subprocess.run(
+                cmd,
+                input=prompt,
+                cwd=str(self.repo_root),
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise CycleError(
+                    f"agent backend {backend.name!r} exited with {proc.returncode}: "
+                    f"{(proc.stderr or proc.stdout).strip()[:300]}"
+                )
+            raw = out_path.read_text(encoding="utf-8") if out_path.is_file() else proc.stdout
+            usage = backend.extract_token_usage(proc.stdout)
             return raw, usage
 
     def propose(

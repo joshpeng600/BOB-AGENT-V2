@@ -1,0 +1,305 @@
+{
+  "schema_version": 1,
+  "study": "bpr_vs_infonce_mechanism_ablation",
+  "generated_at_utc": "2026-12-10T17:54:26.802794Z",
+  "data_source": "synthetic_hard_negative_benchmark(360u x 160v)",
+  "test_access": false,
+  "k_negatives": 4,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "equivalence_self_check_k1_t1": {
+    "all_passed": true,
+    "modes": {
+      "dense": {
+        "loss_bpr": 0.69326025,
+        "loss_infonce": 0.69326025,
+        "loss_abs_diff": 0.0,
+        "max_param_abs_diff": 3.91155481338501e-08,
+        "passed": true
+      },
+      "sparse": {
+        "loss_bpr": 0.69326025,
+        "loss_infonce": 0.69326025,
+        "loss_abs_diff": 0.0,
+        "max_param_abs_diff": 3.91155481338501e-08,
+        "passed": true
+      }
+    }
+  },
+  "stratification": {
+    "hard_negative_users": 180,
+    "easy_negative_users": 180,
+    "definition": "Frozen pointwise baseline FM median split on hardness_margin = max(neg_score) - mean(pos_score)"
+  },
+  "group_summary": {
+    "A_bpr_1": {
+      "overall_primary_mean": 0.58853,
+      "overall_primary_std": 0.001329,
+      "overall_gauc_mean": 0.587436,
+      "overall_ndcg5_mean": 0.589625,
+      "hard_users_primary_mean": 0.462853,
+      "easy_users_primary_mean": 0.709055
+    },
+    "B_bpr_k_mean": {
+      "overall_primary_mean": 0.590752,
+      "overall_primary_std": 0.004554,
+      "overall_gauc_mean": 0.589297,
+      "overall_ndcg5_mean": 0.592207,
+      "hard_users_primary_mean": 0.464442,
+      "easy_users_primary_mean": 0.711751
+    },
+    "C_infonce_k_t1": {
+      "overall_primary_mean": 0.590458,
+      "overall_primary_std": 0.004299,
+      "overall_gauc_mean": 0.590435,
+      "overall_ndcg5_mean": 0.59048,
+      "hard_users_primary_mean": 0.464619,
+      "easy_users_primary_mean": 0.710982
+    }
+  },
+  "mechanism_decomposition": {
+    "A_to_B_more_negatives_same_step": 0.002222,
+    "B_to_C_joint_competition_overall": -0.000294,
+    "B_to_C_joint_competition_hard_users": 0.000177,
+    "B_to_C_joint_competition_easy_users": -0.000769,
+    "hard_minus_easy_competition_advantage": 0.000946,
+    "hard_negative_hypothesis_supported": true
+  },
+  "per_seed": [
+    {
+      "seed": 0,
+      "groups": {
+        "A_bpr_1": {
+          "overall": {
+            "GAUC": 0.582107,
+            "nDCG@5": 0.594667,
+            "primary": 0.588387,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.460372,
+            "nDCG@5": 0.454032,
+            "primary": 0.457202,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.693077,
+            "nDCG@5": 0.735301,
+            "primary": 0.714189,
+            "users": 180
+          },
+          "best_epoch": 10,
+          "total_update_steps": 28
+        },
+        "B_bpr_k_mean": {
+          "overall": {
+            "GAUC": 0.587291,
+            "nDCG@5": 0.598,
+            "primary": 0.592645,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.465066,
+            "nDCG@5": 0.464272,
+            "primary": 0.464669,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.698708,
+            "nDCG@5": 0.731727,
+            "primary": 0.715218,
+            "users": 180
+          },
+          "best_epoch": 10,
+          "total_update_steps": 28
+        },
+        "C_infonce_k_t1": {
+          "overall": {
+            "GAUC": 0.591272,
+            "nDCG@5": 0.593904,
+            "primary": 0.592588,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.468089,
+            "nDCG@5": 0.463052,
+            "primary": 0.465571,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.703561,
+            "nDCG@5": 0.724756,
+            "primary": 0.714159,
+            "users": 180
+          },
+          "best_epoch": 12,
+          "total_update_steps": 32
+        }
+      },
+      "deltas": {
+        "B_minus_A_overall": 0.004258,
+        "C_minus_B_overall": -5.7e-05,
+        "C_minus_B_hard_users": 0.000902,
+        "C_minus_B_easy_users": -0.001059
+      }
+    },
+    {
+      "seed": 1,
+      "groups": {
+        "A_bpr_1": {
+          "overall": {
+            "GAUC": 0.588884,
+            "nDCG@5": 0.585073,
+            "primary": 0.586978,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.480398,
+            "nDCG@5": 0.460347,
+            "primary": 0.470373,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.687775,
+            "nDCG@5": 0.709798,
+            "primary": 0.698786,
+            "users": 180
+          },
+          "best_epoch": 17,
+          "total_update_steps": 36
+        },
+        "B_bpr_k_mean": {
+          "overall": {
+            "GAUC": 0.585627,
+            "nDCG@5": 0.583321,
+            "primary": 0.584474,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.466245,
+            "nDCG@5": 0.449738,
+            "primary": 0.457991,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.694451,
+            "nDCG@5": 0.716904,
+            "primary": 0.705678,
+            "users": 180
+          },
+          "best_epoch": 9,
+          "total_update_steps": 26
+        },
+        "C_infonce_k_t1": {
+          "overall": {
+            "GAUC": 0.585269,
+            "nDCG@5": 0.583652,
+            "primary": 0.584461,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.467578,
+            "nDCG@5": 0.451707,
+            "primary": 0.459643,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.692552,
+            "nDCG@5": 0.715597,
+            "primary": 0.704075,
+            "users": 180
+          },
+          "best_epoch": 9,
+          "total_update_steps": 26
+        }
+      },
+      "deltas": {
+        "B_minus_A_overall": -0.002504,
+        "C_minus_B_overall": -1.3e-05,
+        "C_minus_B_hard_users": 0.001652,
+        "C_minus_B_easy_users": -0.001603
+      }
+    },
+    {
+      "seed": 2,
+      "groups": {
+        "A_bpr_1": {
+          "overall": {
+            "GAUC": 0.591316,
+            "nDCG@5": 0.589135,
+            "primary": 0.590225,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.472016,
+            "nDCG@5": 0.449953,
+            "primary": 0.460985,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.700065,
+            "nDCG@5": 0.728316,
+            "primary": 0.71419,
+            "users": 180
+          },
+          "best_epoch": 14,
+          "total_update_steps": 36
+        },
+        "B_bpr_k_mean": {
+          "overall": {
+            "GAUC": 0.594973,
+            "nDCG@5": 0.5953,
+            "primary": 0.595136,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.476189,
+            "nDCG@5": 0.46514,
+            "primary": 0.470665,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.703252,
+            "nDCG@5": 0.72546,
+            "primary": 0.714356,
+            "users": 180
+          },
+          "best_epoch": 14,
+          "total_update_steps": 36
+        },
+        "C_infonce_k_t1": {
+          "overall": {
+            "GAUC": 0.594764,
+            "nDCG@5": 0.593885,
+            "primary": 0.594324,
+            "users": 360
+          },
+          "hard_negative_users": {
+            "GAUC": 0.47507,
+            "nDCG@5": 0.462218,
+            "primary": 0.468644,
+            "users": 180
+          },
+          "easy_negative_users": {
+            "GAUC": 0.703873,
+            "nDCG@5": 0.725552,
+            "primary": 0.714712,
+            "users": 180
+          },
+          "best_epoch": 14,
+          "total_update_steps": 36
+        }
+      },
+      "deltas": {
+        "B_minus_A_overall": 0.004911,
+        "C_minus_B_overall": -0.000812,
+        "C_minus_B_hard_users": -0.002021,
+        "C_minus_B_easy_users": 0.000356
+      }
+    }
+  ],
+  "wall_time_seconds": 1.454
+}

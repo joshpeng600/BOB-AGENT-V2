@@ -1,0 +1,516 @@
+{
+  "schema_version": 1,
+  "study": "agent_marginal_value_3arm_benchmark",
+  "generated_at_utc": "2026-12-10T17:58:47.738452Z",
+  "data_source": "public_etf_ohlcv(quant, 25 ETFs)",
+  "data_hash": "6856160fe0862736d6da8b526e6dfe42b5c745e541188b6faf403ebd25afd27c",
+  "test_access": false,
+  "official_holdout_test_locked": true,
+  "nested_split": {
+    "inner_train": [
+      "2018-01-02",
+      "2021-12-31"
+    ],
+    "inner_valid_visible": [
+      "2022-01-01",
+      "2023-06-30"
+    ],
+    "outer_blind_unseen": [
+      "2023-07-01",
+      "2024-06-30"
+    ]
+  },
+  "budget_per_arm": 6,
+  "rounds": 2,
+  "llm_mode": "http_api",
+  "protected_quant_files": {
+    "all_ok": true,
+    "verified_count": 2,
+    "total_count": 2,
+    "files": [
+      {
+        "path": "src/quant/evaluator.py",
+        "ok": true,
+        "status": "OK",
+        "expected_sha256": "a36ed221fab1e77f27654b318a2345628149f93cb7baaf9c9a8acb0003e15c25",
+        "actual_sha256": "a36ed221fab1e77f27654b318a2345628149f93cb7baaf9c9a8acb0003e15c25"
+      },
+      {
+        "path": "src/quant/canary.py",
+        "ok": true,
+        "status": "OK",
+        "expected_sha256": "f004c1e00b03f414090a66e8c5b2e5282d3dcd24a6c947733b662487f653ec30",
+        "actual_sha256": "f004c1e00b03f414090a66e8c5b2e5282d3dcd24a6c947733b662487f653ec30"
+      }
+    ]
+  },
+  "arm_summary": {
+    "rule_fixed": {
+      "outer_blind_net_sharpe_mean": -3.060914,
+      "outer_blind_net_sharpe_std": 0.0,
+      "outer_blind_rank_ic_mean": -0.01783,
+      "outer_blind_max_drawdown_mean": 0.155348,
+      "mean_tokens": 0.0
+    },
+    "llm_oneshot": {
+      "outer_blind_net_sharpe_mean": -0.9156,
+      "outer_blind_net_sharpe_std": 2.145313,
+      "outer_blind_rank_ic_mean": 0.009096,
+      "outer_blind_max_drawdown_mean": 0.090955,
+      "mean_tokens": 1848.0
+    },
+    "llm_adaptive": {
+      "outer_blind_net_sharpe_mean": -1.417794,
+      "outer_blind_net_sharpe_std": 0.0,
+      "outer_blind_rank_ic_mean": -0.013115,
+      "outer_blind_max_drawdown_mean": 0.064157,
+      "mean_tokens": 12319.0
+    }
+  },
+  "causal_contrasts": {
+    "oneshot_minus_rule_blind_sharpe": 2.145314,
+    "adaptive_minus_oneshot_blind_sharpe": -0.502194,
+    "adaptive_minus_rule_blind_sharpe": 1.64312,
+    "feedback_loop_helped_over_oneshot": false
+  },
+  "per_round": [
+    {
+      "round": 1,
+      "rule_fixed": {
+        "arm": "rule_fixed",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_000",
+        "selected_champion_name": "baseline_mom_20d",
+        "selected_strategy": {
+          "kind": "single_factor",
+          "factor": "mom_20d",
+          "ema_span": 1,
+          "rebalance_buffer": 0.0,
+          "weighting_mode": "equal"
+        },
+        "inner_valid_net_sharpe": -0.770742,
+        "inner_valid_rank_ic": -0.004061,
+        "outer_blind_metrics": {
+          "net_sharpe": -3.060914,
+          "gross_sharpe": -1.265564,
+          "deflated_sharpe_ratio": 2.5e-05,
+          "rank_ic": -0.01783,
+          "annual_return": -0.155063,
+          "max_drawdown": 0.155348,
+          "market_beta": -0.069748,
+          "daily_turnover": 0.395834
+        },
+        "total_tokens": 0,
+        "wall_time_seconds": 1.3644,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "short_term_reversal_5d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -2.039583,
+            "inner_rank_ic": 0.004836
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "jegadeesh_titman_12m_skip1m",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.183226,
+            "inner_rank_ic": 0.016816
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "canary_negative_control_leaky",
+            "decision": "REJECT_LOOKAHEAD",
+            "inner_net_sharpe": null,
+            "inner_rank_ic": null
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "vol_scaled_120d_trend",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.506474,
+            "inner_rank_ic": 0.011632
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "walk_forward_ridge_multifactor",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.271419,
+            "inner_rank_ic": 0.008563
+          }
+        ]
+      },
+      "llm_oneshot": {
+        "arm": "llm_oneshot",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_002",
+        "selected_champion_name": "long_term_momentum_ridge",
+        "selected_strategy": {
+          "kind": "walk_forward_ridge",
+          "ema_span": 10,
+          "rebalance_buffer": 0.3,
+          "weighting_mode": "inv_vol",
+          "factors": [
+            "mom_252d_skip21",
+            "low_vol_20d"
+          ],
+          "ridge_alpha": 40.0,
+          "horizon": 10
+        },
+        "inner_valid_net_sharpe": 0.028765,
+        "inner_valid_rank_ic": 0.013965,
+        "outer_blind_metrics": {
+          "net_sharpe": 1.229713,
+          "gross_sharpe": 1.361109,
+          "deflated_sharpe_ratio": 0.481646,
+          "rank_ic": 0.036022,
+          "annual_return": 0.071724,
+          "max_drawdown": 0.026562,
+          "market_beta": 0.391069,
+          "daily_turnover": 0.026849
+        },
+        "total_tokens": 1870,
+        "wall_time_seconds": 15.8355,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "crash_mom_blend_v1",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.560559,
+            "inner_rank_ic": 0.008108
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "long_term_momentum_ridge",
+            "decision": "KEEP",
+            "inner_net_sharpe": 0.028765,
+            "inner_rank_ic": 0.013965
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "short_term_vol_momentum",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.30564,
+            "inner_rank_ic": -0.004574
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "trend_consistency_factor",
+            "decision": "REJECT",
+            "inner_net_sharpe": -2.323682,
+            "inner_rank_ic": -0.016997
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "rev_vol_blend_risk_parity",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.745095,
+            "inner_rank_ic": 0.019544
+          }
+        ]
+      },
+      "llm_adaptive": {
+        "arm": "llm_adaptive",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_005",
+        "selected_champion_name": "qexp_005_vol_scaled_mom_120d_test",
+        "selected_strategy": {
+          "kind": "single_factor",
+          "ema_span": 10,
+          "rebalance_buffer": 0.3,
+          "weighting_mode": "inv_vol",
+          "factor": "vol_scaled_mom_120d"
+        },
+        "inner_valid_net_sharpe": -0.212467,
+        "inner_valid_rank_ic": 0.010466,
+        "outer_blind_metrics": {
+          "net_sharpe": -1.417794,
+          "gross_sharpe": -1.02176,
+          "deflated_sharpe_ratio": 0.004176,
+          "rank_ic": -0.013115,
+          "annual_return": -0.060286,
+          "max_drawdown": 0.064157,
+          "market_beta": 0.141927,
+          "daily_turnover": 0.072911
+        },
+        "total_tokens": 13256,
+        "wall_time_seconds": 30.75,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "qexp_001_low_vol_vs_mom_20d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.420342,
+            "inner_rank_ic": -0.007964
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "qexp_002_vol_scaled_mom_20d_test",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.30564,
+            "inner_rank_ic": -0.004574
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "qexp_003_crash_mom_vs_mom_120d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.120218,
+            "inner_rank_ic": 0.009442
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "qexp_004",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.622584,
+            "inner_rank_ic": 0.01108
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "qexp_005_vol_scaled_mom_120d_test",
+            "decision": "KEEP",
+            "inner_net_sharpe": -0.212467,
+            "inner_rank_ic": 0.010466
+          }
+        ]
+      }
+    },
+    {
+      "round": 2,
+      "rule_fixed": {
+        "arm": "rule_fixed",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_000",
+        "selected_champion_name": "baseline_mom_20d",
+        "selected_strategy": {
+          "kind": "single_factor",
+          "factor": "mom_20d",
+          "ema_span": 1,
+          "rebalance_buffer": 0.0,
+          "weighting_mode": "equal"
+        },
+        "inner_valid_net_sharpe": -0.770742,
+        "inner_valid_rank_ic": -0.004061,
+        "outer_blind_metrics": {
+          "net_sharpe": -3.060914,
+          "gross_sharpe": -1.265564,
+          "deflated_sharpe_ratio": 2.5e-05,
+          "rank_ic": -0.01783,
+          "annual_return": -0.155063,
+          "max_drawdown": 0.155348,
+          "market_beta": -0.069748,
+          "daily_turnover": 0.395834
+        },
+        "total_tokens": 0,
+        "wall_time_seconds": 1.3644,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "short_term_reversal_5d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -2.039583,
+            "inner_rank_ic": 0.004836
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "jegadeesh_titman_12m_skip1m",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.183226,
+            "inner_rank_ic": 0.016816
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "canary_negative_control_leaky",
+            "decision": "REJECT_LOOKAHEAD",
+            "inner_net_sharpe": null,
+            "inner_rank_ic": null
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "vol_scaled_120d_trend",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.506474,
+            "inner_rank_ic": 0.011632
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "walk_forward_ridge_multifactor",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.271419,
+            "inner_rank_ic": 0.008563
+          }
+        ]
+      },
+      "llm_oneshot": {
+        "arm": "llm_oneshot",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_000",
+        "selected_champion_name": "baseline_mom_20d",
+        "selected_strategy": {
+          "kind": "single_factor",
+          "factor": "mom_20d",
+          "ema_span": 1,
+          "rebalance_buffer": 0.0,
+          "weighting_mode": "equal"
+        },
+        "inner_valid_net_sharpe": -0.770742,
+        "inner_valid_rank_ic": -0.004061,
+        "outer_blind_metrics": {
+          "net_sharpe": -3.060914,
+          "gross_sharpe": -1.265564,
+          "deflated_sharpe_ratio": 1.6e-05,
+          "rank_ic": -0.01783,
+          "annual_return": -0.155063,
+          "max_drawdown": 0.155348,
+          "market_beta": -0.069748,
+          "daily_turnover": 0.395834
+        },
+        "total_tokens": 1826,
+        "wall_time_seconds": 14.0541,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "mom_120d_vs_baseline",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.622584,
+            "inner_rank_ic": 0.01108
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "low_vol_enhancement",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.420342,
+            "inner_rank_ic": -0.007964
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "ridge_momentum_blend",
+            "decision": "REJECT",
+            "inner_net_sharpe": 0.476313,
+            "inner_rank_ic": 0.020408
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "crash_protection_blend",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.444981,
+            "inner_rank_ic": 0.014363
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "vol_scaled_mom_test",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.30564,
+            "inner_rank_ic": -0.004574
+          }
+        ]
+      },
+      "llm_adaptive": {
+        "arm": "llm_adaptive",
+        "budget_used": 6,
+        "selected_champion_id": "qexp_005",
+        "selected_champion_name": "qexp_005_vol_scaled_mom_120d_test",
+        "selected_strategy": {
+          "kind": "single_factor",
+          "ema_span": 10,
+          "rebalance_buffer": 0.3,
+          "weighting_mode": "inv_vol",
+          "factor": "vol_scaled_mom_120d"
+        },
+        "inner_valid_net_sharpe": -0.212467,
+        "inner_valid_rank_ic": 0.010466,
+        "outer_blind_metrics": {
+          "net_sharpe": -1.417794,
+          "gross_sharpe": -1.02176,
+          "deflated_sharpe_ratio": 0.004176,
+          "rank_ic": -0.013115,
+          "annual_return": -0.060286,
+          "max_drawdown": 0.064157,
+          "market_beta": 0.141927,
+          "daily_turnover": 0.072911
+        },
+        "total_tokens": 11382,
+        "wall_time_seconds": 28.8576,
+        "iterations": [
+          {
+            "experiment_id": "qexp_000",
+            "name": "baseline_mom_20d",
+            "decision": "BASELINE",
+            "inner_net_sharpe": -0.770742,
+            "inner_rank_ic": -0.004061
+          },
+          {
+            "experiment_id": "qexp_001",
+            "name": "qexp_001_low_vol_vs_mom_20d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.420342,
+            "inner_rank_ic": -0.007964
+          },
+          {
+            "experiment_id": "qexp_002",
+            "name": "qexp_002_vol_scaled_mom_20d_test",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.30564,
+            "inner_rank_ic": -0.004574
+          },
+          {
+            "experiment_id": "qexp_003",
+            "name": "qexp_003_crash_mom_vs_mom_120d",
+            "decision": "REJECT",
+            "inner_net_sharpe": -1.120218,
+            "inner_rank_ic": 0.009442
+          },
+          {
+            "experiment_id": "qexp_004",
+            "name": "qexp_004",
+            "decision": "REJECT",
+            "inner_net_sharpe": -0.622584,
+            "inner_rank_ic": 0.01108
+          },
+          {
+            "experiment_id": "qexp_005",
+            "name": "qexp_005_vol_scaled_mom_120d_test",
+            "decision": "KEEP",
+            "inner_net_sharpe": -0.212467,
+            "inner_rank_ic": 0.010466
+          }
+        ]
+      }
+    }
+  ],
+  "wall_time_seconds": 90.9884
+}

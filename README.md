@@ -222,6 +222,48 @@ python3 tools/quant_research_loop.py --data-dir data/quant
 python3 tools/control_tower.py --serve --port 8765
 ```
 
+## Scientific Deep-Dive Studies (Beyond Leaderboard Chasing)
+
+To move from *"which config won"* to *"why it won, under what conditions, and how much the
+closed-loop Agent itself contributed"*, the repository ships three reproducible scientific
+studies (`reports/`):
+
+1. **RecSys Mechanism Study (`tools/bpr_infonce_mechanism_study.py`)**:
+   - First runs a mandatory **`K=1, T=1.0` mathematical & numerical equivalence self-check**
+     between `pairwise_grouped_step` and `listwise_step` with shared `user_id`s (zero-sum
+     float64 linear gradient conservation brings `loss_diff = 0.0`, `max_param_diff = 3.91e-8`).
+   - Runs strict ceteris-paribus 3-group ablation sharing identical `(pos, 4 negs)` batches
+     and update counts: **A (`BPR-1`)** vs **B (`BPR-4 mean`)** vs **C (`InfoNCE-4, T=1`)**,
+     stratified into balanced 50/50 **Hard-Negative vs Easy-Negative Users** via a frozen
+     pre-study baseline (`reports/bpr_infonce_mechanism_study.json`).
+2. **Quant 2×2 Attribution Study (`tools/quant_attribution_study.py`, real 25 US ETFs)**:
+   - Separates **Prediction Signal (`S0` 20d Momentum vs `S1` 4-Factor Ridge)** from
+     **Portfolio/Risk/Cost Control (`P0` Equal/Raw vs `P1` Inv-Vol + EMA-10 + Buffer-0.35)**
+     under identical 3-fold Walk-Forward OOS folds and 10 bps cost (`reports/quant_attribution_2x2.json`):
+     - `S0 × P0`: Net Sharpe `-2.095` | Gross `-0.553` | RankIC `-0.0144` | MDD `19.24%` | Turn `38.1%`
+     - `S0 × P1`: Net Sharpe `-0.935` | Gross `-0.159` | RankIC `-0.0028` | MDD `9.54%` | Turn `17.6%`
+     - `S1 × P0`: Net Sharpe `-0.864` | Gross `+0.506` | RankIC `+0.0221` | MDD `8.50%` | Turn `29.6%`
+     - `S1 × P1`: Net Sharpe **`+0.606`** | Gross **`+1.118`** | RankIC **`+0.0282`** | MDD **`6.02%`** | Turn **`9.9%`**
+   - **Shapley Attribution**: **79.2%** of `RankIC` gain and **69.9%** of pre-cost `Gross Sharpe`
+     gain come from the **Prediction Signal** (`S1`), while **Net Sharpe (`+2.701`)** splits
+     **51.3% Signal (`+1.386`) + 48.7% Portfolio/Cost Control (`+1.315`)** with **`+0.310` synergy**.
+3. **3-Arm Agent Marginal Value Benchmark (`tools/agent_value_benchmark.py`, real 25 US ETFs)**:
+   - Evaluates **Arm 1 (`Rule-Fixed`)** vs **Arm 2 (`LLM-OneShot`, writes all steps upfront)** vs
+     **Arm 3 (`LLM-Adaptive`, sees intermediate OOS feedback)** on an **unseen 12-month Outer
+     Blind Window (`2023-07..2024-06`)** after searching strictly on `2022-01..2023-06`
+     (official `2024-07..2025-12` holdout remains 100% locked, `test_access=false`).
+   - Empirical 2-round live NVIDIA NIM (`nemotron-3.5-bolt-e4b`, budget=6) findings
+     (`reports/agent_value_benchmark.json`):
+     - `Rule-Fixed`: Blind Sharpe `-3.061` (MDD `15.5%`, `0` tokens)
+     - `LLM-OneShot`: Blind Sharpe `-0.916 ± 2.145` (`+1.230` in R1, `-3.061` in R2; `1,848` tokens — high variance)
+     - `LLM-Adaptive`: Blind Sharpe `-1.418 ± 0.000` (MDD `6.4%`, `+1.643` over Rule-Fixed with zero variance, `12,319` tokens — reliably eliminates worst-case collapse while revealing a concrete token-vs-exploration trade-off on 4B models).
+
+```bash
+python3 tools/bpr_infonce_mechanism_study.py --synthetic --seeds 0,1,2
+python3 tools/quant_attribution_study.py --data-dir data/quant
+python3 tools/agent_value_benchmark.py --data-dir data/quant --rounds 2 --budget 6 --mock-llm
+```
+
 ## Installation & layered dependencies
 
 Core governance, NumPy models (`factorization_machine`, `neural_fm`), and the Control

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """BOB-Quant Autonomous Multi-Iteration Research Loop (0 manual interventions).
 
-Runs the full governed quant research cycle:
-  1. Load governance/quant_task_contract.json (enforcing test_access=false, valid-only).
-  2. Load OHLCV panel strictly capped at maximum_development_date (held-out test excluded).
-  3. Perform train-only EDA (volatility regimes, dispersion, return autocorrelation).
-  4. Iteratively execute hypotheses with:
-       - Role E Automated Look-Ahead Bias Canary Audit (future-perturbation test)
-       - Role E Protected Walk-Forward 3-Fold T+1 Evaluation (10 bps transaction costs)
-       - Role A Fail-Closed Promotion Gate (Sharpe delta, RankIC, MDD, Turnover, Fold consistency)
-       - Automated Reflection driving the next iteration without crashing on rejected/leaky trials
-  5. Persist auditable JSONL, CSV, and Control Tower summary artifacts.
+Supports dual-mode research planning:
+  - ``--planner rule`` (default): deterministic, offline-reproducible 8-iteration campaign.
+  - ``--planner llm --agent-backend <claude|codex|gemini|http_api>``: live LLM Strategist
+    proposing dynamic JSON hypotheses from Train-Only EDA & prior OOS reflections, with
+    schema repair retries and real token telemetry.
+
+Every run enforces:
+  1. SHA-256 integrity of src/quant/evaluator.py and src/quant/canary.py.
+  2. Strict maximum_development_date truncation (test_access=false, valid-only).
+  3. Role E Automated Look-Ahead Bias Canary Audit (future-perturbation test).
+  4. Role E Protected Walk-Forward 3-Fold T+1 Evaluation (10 bps cost, DSR, Market Beta).
+  5. Role A Fail-Closed Promotion Gate (Sharpe delta, RankIC, MDD, Turnover, Fold consistency).
 """
 from __future__ import annotations
 
@@ -38,6 +40,8 @@ from src.quant.data import (
 )
 from src.quant.evaluator import evaluate_quant_gate, evaluate_walk_forward
 from src.quant.factors import build_strategy_signal
+from src.quant.integrity import verify_quant_protected_files
+from src.quant.planner import LLMQuantStrategist
 
 
 DEFAULT_RESEARCH_PLAN: tuple[dict[str, Any], ...] = (
@@ -45,37 +49,37 @@ DEFAULT_RESEARCH_PLAN: tuple[dict[str, Any], ...] = (
         "experiment_id": "qexp_000",
         "is_baseline": True,
         "name": "baseline_mom_20d",
-        "single_change": "baseline: 20-day cross-sectional momentum (T+1, 10bps cost)",
+        "single_change": "baseline: 20-day cross-sectional momentum (T+1, equal-weight, 10bps cost)",
         "hypothesis": "Establish reproducible T+1 cross-sectional momentum baseline across 3 Walk-Forward OOS folds.",
-        "strategy": {"kind": "single_factor", "factor": "mom_20d", "ema_span": 1, "rebalance_buffer": 0.0},
+        "strategy": {"kind": "single_factor", "factor": "mom_20d", "ema_span": 1, "rebalance_buffer": 0.0, "weighting_mode": "equal"},
     },
     {
         "experiment_id": "qexp_001",
         "name": "short_term_reversal_5d",
         "single_change": "factor: mom_20d -> rev_5d (short-horizon liquidity mean-reversion)",
         "hypothesis": "Train-only EDA shows positive 5d reversal RankIC; test whether raw mean-reversion survives 10 bps transaction costs.",
-        "strategy": {"kind": "single_factor", "factor": "rev_5d", "ema_span": 1, "rebalance_buffer": 0.0},
+        "strategy": {"kind": "single_factor", "factor": "rev_5d", "ema_span": 1, "rebalance_buffer": 0.0, "weighting_mode": "equal"},
     },
     {
         "experiment_id": "qexp_002",
         "name": "jegadeesh_titman_12m_skip1m",
         "single_change": "horizon: 20d -> 252d-skip-21d classic 12m-1m cross-asset momentum",
         "hypothesis": "Train-only EDA confirms short-term reversal noise; classic 12m-skip-1m momentum aligns with macro cross-asset trends while cutting turnover.",
-        "strategy": {"kind": "single_factor", "factor": "mom_252d_skip21", "ema_span": 1, "rebalance_buffer": 0.0},
+        "strategy": {"kind": "single_factor", "factor": "mom_252d_skip21", "ema_span": 1, "rebalance_buffer": 0.0, "weighting_mode": "equal"},
     },
     {
         "experiment_id": "qexp_003",
         "name": "canary_negative_control_leaky",
         "single_change": "negative control: deliberately leaky t+1 signal to verify Role E Canary",
         "hypothesis": "Verify that Role E's future-perturbation Canary automatically detects look-ahead bias, rejects the candidate fail-closed, and recovers cleanly.",
-        "strategy": {"kind": "single_factor", "factor": "leaky_future_return", "ema_span": 1, "rebalance_buffer": 0.0},
+        "strategy": {"kind": "single_factor", "factor": "leaky_future_return", "ema_span": 1, "rebalance_buffer": 0.0, "weighting_mode": "equal"},
     },
     {
         "experiment_id": "qexp_004",
         "name": "vol_scaled_120d_trend",
         "single_change": "factor: add risk-adjusted 120d volatility-scaled momentum (60d vol)",
         "hypothesis": "Scaling 6-month trend by 60-day realized volatility equalizes cross-asset risk across equities, bonds, and commodities.",
-        "strategy": {"kind": "single_factor", "factor": "vol_scaled_mom_120d", "ema_span": 1, "rebalance_buffer": 0.0},
+        "strategy": {"kind": "single_factor", "factor": "vol_scaled_mom_120d", "ema_span": 1, "rebalance_buffer": 0.0, "weighting_mode": "equal"},
     },
     {
         "experiment_id": "qexp_005",
@@ -94,6 +98,7 @@ DEFAULT_RESEARCH_PLAN: tuple[dict[str, Any], ...] = (
             "horizon": 10,
             "ema_span": 10,
             "rebalance_buffer": 0.35,
+            "weighting_mode": "equal",
         },
     },
     {
@@ -106,6 +111,27 @@ DEFAULT_RESEARCH_PLAN: tuple[dict[str, Any], ...] = (
             "factor": "mom_252d_skip21",
             "ema_span": 10,
             "rebalance_buffer": 0.35,
+            "weighting_mode": "equal",
+        },
+    },
+    {
+        "experiment_id": "qexp_007",
+        "name": "inv_vol_crash_protected_ridge",
+        "single_change": "portfolio+regime: switch to causal inverse-volatility risk-parity weighting + Daniel-Moskowitz crash-protected 12m momentum",
+        "hypothesis": "Replacing equal weights with causal trailing-20d inverse-volatility weighting and adding crash-protected 12m momentum mitigates Fold 1 bear-to-bull momentum crashes and improves OOS Sharpe and DSR.",
+        "strategy": {
+            "kind": "walk_forward_ridge",
+            "factors": [
+                "crash_protected_mom_12m",
+                "mom_252d_skip21",
+                "vol_scaled_mom_120d",
+                "vol_price_confirm_20d",
+            ],
+            "ridge_alpha": 50.0,
+            "horizon": 10,
+            "ema_span": 10,
+            "rebalance_buffer": 0.35,
+            "weighting_mode": "inv_vol",
         },
     },
 )
@@ -138,7 +164,6 @@ def run_train_eda(panel: MarketPanel, train_end_idx: int) -> dict[str, Any]:
     rets = sub_close[1:] / np.maximum(sub_close[:-1], 1e-12) - 1.0
     ann_vols = np.std(rets, axis=0, ddof=1) * np.sqrt(252.0)
     cs_dispersion = np.std(rets, axis=1)
-    # 1-day return autocorrelation averaged across assets
     ac1 = []
     for j in range(rets.shape[1]):
         r = rets[:, j]
@@ -168,8 +193,8 @@ def _build_reflection(
         assert metrics is not None
         return (
             f"Baseline established: OOS net_sharpe={metrics['net_sharpe']:.3f}, "
-            f"rank_ic={metrics['rank_ic']:.4f}, turnover={metrics['daily_turnover']:.3f}/day. "
-            f"High turnover ({metrics['daily_turnover']*100:.1f}%/day) indicates transaction-cost sensitivity."
+            f"DSR={metrics['deflated_sharpe_ratio']:.3f}, rank_ic={metrics['rank_ic']:.4f}, "
+            f"beta={metrics['market_beta']:+.3f}, turnover={metrics['daily_turnover']*100:.1f}%/day."
         )
     if decision == "REJECT_LOOKAHEAD":
         return (
@@ -180,13 +205,14 @@ def _build_reflection(
     if decision == "KEEP":
         return (
             f"Promoted {exp_id}: OOS net_sharpe={metrics['net_sharpe']:.3f} "
-            f"(delta={gate['net_sharpe_delta']:+.3f}), rank_ic={metrics['rank_ic']:.4f}, "
+            f"(delta={gate['net_sharpe_delta']:+.3f}, DSR={metrics['deflated_sharpe_ratio']:.3f}), "
+            f"rank_ic={metrics['rank_ic']:.4f}, beta={metrics['market_beta']:+.3f}, "
             f"mdd={metrics['max_drawdown']:.3f}, turnover={metrics['daily_turnover']:.3f}."
         )
     return (
         f"Rejected {exp_id} ({gate['reason']}): OOS net_sharpe={metrics['net_sharpe']:.3f} "
-        f"(delta={gate['net_sharpe_delta']:+.3f}), turnover={metrics['daily_turnover']:.3f}. "
-        "Retaining previous champion."
+        f"(delta={gate['net_sharpe_delta']:+.3f}, DSR={metrics['deflated_sharpe_ratio']:.3f}), "
+        f"turnover={metrics['daily_turnover']:.3f}. Retaining previous champion."
     )
 
 
@@ -198,10 +224,24 @@ def run_quant_campaign(
     synthetic_seed: int = 42,
     persist_outputs: bool = True,
     plan: Sequence[Mapping[str, Any]] = DEFAULT_RESEARCH_PLAN,
+    planner_mode: str = "rule",
+    agent_backend: str = "http_api",
+    max_iterations: int | None = None,
+    strategist: LLMQuantStrategist | None = None,
 ) -> dict[str, Any]:
     """Execute a complete 0-manual-intervention autonomous quant research campaign."""
     t_campaign = time.monotonic()
     repo_root = repo_root.resolve()
+    if planner_mode not in {"rule", "llm"}:
+        raise ValueError(f"unsupported planner_mode {planner_mode!r}; expected 'rule' or 'llm'")
+
+    # 1. Fail-closed verification of Quant's protected evaluator & canary SHA-256 hashes
+    quant_integrity = verify_quant_protected_files(repo_root)
+    if not quant_integrity["all_ok"]:
+        raise RuntimeError(
+            f"Quant protected evaluator/canary integrity check failed: {quant_integrity}"
+        )
+
     contract = json.loads(
         (repo_root / "governance" / "quant_task_contract.json").read_text(encoding="utf-8")
     )
@@ -237,23 +277,51 @@ def run_quant_campaign(
     gate_cfg = dict(contract.get("acceptance_gate", {}))
     head_sha = _git_head(repo_root)
 
+    active_strategist = strategist
+    if planner_mode == "llm" and active_strategist is None:
+        active_strategist = LLMQuantStrategist(backend_name=agent_backend, repo_root=repo_root)
+
+    if planner_mode == "llm":
+        total_steps = max(2, int(max_iterations or 5))
+    else:
+        total_steps = len(plan) if max_iterations is None else min(len(plan), max(1, int(max_iterations)))
+
     records: list[dict[str, Any]] = []
     baseline_eval: dict[str, Any] | None = None
     champion_eval: dict[str, Any] | None = None
     champion_id: str | None = None
     champion_name: str | None = None
     canary_blocked_count = 0
+    total_llm_tokens = 0
+    scored_trial_count = 0
 
-    for item in plan:
+    for step_idx in range(total_steps):
         t_iter = time.monotonic()
-        exp_id = str(item["experiment_id"])
+        planner_telemetry: dict[str, Any] = {
+            "planner_mode": planner_mode,
+            "llm_backend": agent_backend if planner_mode == "llm" else None,
+            "total_tokens": 0,
+            "attempts": 1,
+            "recovery_events": [],
+        }
+        if planner_mode == "llm" and step_idx > 0:
+            assert active_strategist is not None
+            exp_id = f"qexp_{step_idx:03d}"
+            item, planner_telemetry = active_strategist.propose(
+                eda=eda,
+                history=records,
+                experiment_id=exp_id,
+            )
+            total_llm_tokens += int(planner_telemetry.get("total_tokens", 0))
+        else:
+            item = dict(plan[step_idx])
+            exp_id = str(item["experiment_id"])
+
         name = str(item["name"])
         strategy_spec = dict(item["strategy"])
-        is_baseline = bool(item.get("is_baseline", False))
+        is_baseline = bool(item.get("is_baseline", step_idx == 0))
 
         # Role E: Automated Look-Ahead Bias Canary Audit
-        # For fitted expanding-window models (walk_forward_ridge), probe strictly at
-        # t_probe >= train_end_idx so we verify ZERO out-of-sample bars leak backward.
         probe_train_end = int(folds[0]["train_end_idx"])
 
         def _signal_only(p: MarketPanel) -> np.ndarray:
@@ -293,14 +361,16 @@ def run_quant_campaign(
             reflection = _build_reflection(exp_id, "REJECT_LOOKAHEAD", None, canary, gate)
             records.append(
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "experiment_id": exp_id,
                     "name": name,
                     "commit_sha": head_sha,
                     "data_hash": panel.data_hash,
                     "hypothesis": str(item["hypothesis"]),
                     "single_change": str(item["single_change"]),
+                    "reasoning": str(item.get("reasoning", "")),
                     "strategy": strategy_spec,
+                    "planner": planner_telemetry,
                     "canary_audit": canary,
                     "decision": "REJECT_LOOKAHEAD",
                     "gate": gate,
@@ -314,7 +384,8 @@ def run_quant_campaign(
             )
             continue
 
-        # Role E: Protected Walk-Forward T+1 Evaluation
+        # Role E: Protected Walk-Forward T+1 Evaluation (passing cumulative trial count for DSR)
+        scored_trial_count += 1
         wf_eval = evaluate_walk_forward(
             panel,
             strategy_spec,
@@ -322,6 +393,7 @@ def run_quant_campaign(
             transaction_cost_bps=cost_bps,
             top_quantile=top_q,
             market_neutral=market_neutral,
+            n_trials=scored_trial_count,
         )
         metrics_summary = {
             k: wf_eval[k]
@@ -329,13 +401,18 @@ def run_quant_campaign(
                 "net_sharpe",
                 "net_sharpe_std",
                 "gross_sharpe",
+                "deflated_sharpe_ratio",
                 "rank_ic",
                 "icir",
                 "annual_return",
+                "annual_volatility",
                 "total_return",
                 "max_drawdown",
                 "calmar",
+                "win_rate",
+                "market_beta",
                 "daily_turnover",
+                "weighting_mode",
                 "n_folds",
             )
         }
@@ -366,14 +443,16 @@ def run_quant_campaign(
         reflection = _build_reflection(exp_id, decision, metrics_summary, canary, gate)
         records.append(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "experiment_id": exp_id,
                 "name": name,
                 "commit_sha": head_sha,
                 "data_hash": panel.data_hash,
                 "hypothesis": str(item["hypothesis"]),
                 "single_change": str(item["single_change"]),
+                "reasoning": str(item.get("reasoning", "")),
                 "strategy": strategy_spec,
+                "planner": planner_telemetry,
                 "canary_audit": canary,
                 "decision": decision,
                 "gate": gate,
@@ -390,11 +469,15 @@ def run_quant_campaign(
     assert baseline_eval is not None and champion_eval is not None and champion_id is not None
     total_wall = round(time.monotonic() - t_campaign, 4)
     summary = {
-        "schema_version": 1,
+        "schema_version": 2,
         "task_id": contract["task_id"],
         "display_name": contract["display_name"],
         "generated_at_utc": _utc_now(),
         "commit_sha": head_sha,
+        "planner_mode": planner_mode,
+        "llm_backend": agent_backend if planner_mode == "llm" else None,
+        "total_llm_tokens": total_llm_tokens,
+        "protected_quant_files": quant_integrity,
         "data_source": data_source,
         "data_hash": panel.data_hash,
         "universe": list(panel.symbols),
@@ -422,12 +505,17 @@ def run_quant_campaign(
             "experiment_id": records[0]["experiment_id"],
             "name": records[0]["name"],
             "net_sharpe": baseline_eval["net_sharpe"],
+            "deflated_sharpe_ratio": baseline_eval["deflated_sharpe_ratio"],
             "rank_ic": baseline_eval["rank_ic"],
             "icir": baseline_eval["icir"],
             "annual_return": baseline_eval["annual_return"],
+            "annual_volatility": baseline_eval["annual_volatility"],
             "total_return": baseline_eval["total_return"],
             "max_drawdown": baseline_eval["max_drawdown"],
+            "win_rate": baseline_eval["win_rate"],
+            "market_beta": baseline_eval["market_beta"],
             "daily_turnover": baseline_eval["daily_turnover"],
+            "weighting_mode": baseline_eval["weighting_mode"],
             "per_fold": baseline_eval["per_fold"],
             "equity_curve": baseline_eval["equity_curve"],
         },
@@ -438,12 +526,17 @@ def run_quant_campaign(
             "net_sharpe_vs_baseline": round(
                 champion_eval["net_sharpe"] - baseline_eval["net_sharpe"], 6
             ),
+            "deflated_sharpe_ratio": champion_eval["deflated_sharpe_ratio"],
             "rank_ic": champion_eval["rank_ic"],
             "icir": champion_eval["icir"],
             "annual_return": champion_eval["annual_return"],
+            "annual_volatility": champion_eval["annual_volatility"],
             "total_return": champion_eval["total_return"],
             "max_drawdown": champion_eval["max_drawdown"],
+            "win_rate": champion_eval["win_rate"],
+            "market_beta": champion_eval["market_beta"],
             "daily_turnover": champion_eval["daily_turnover"],
+            "weighting_mode": champion_eval["weighting_mode"],
             "per_fold": champion_eval["per_fold"],
             "equity_curve": champion_eval["equity_curve"],
         },
@@ -454,15 +547,20 @@ def run_quant_campaign(
                 "decision": r["decision"],
                 "single_change": r["single_change"],
                 "hypothesis": r["hypothesis"],
+                "planner_mode": r["planner"]["planner_mode"],
+                "tokens": r["planner"]["total_tokens"],
                 "canary_passed": bool(r["canary_audit"]["passed"]),
                 "canary_reason": r["canary_audit"]["reason"],
                 "net_sharpe": r["metrics"]["net_sharpe"] if r["metrics"] else None,
+                "deflated_sharpe_ratio": r["metrics"]["deflated_sharpe_ratio"] if r["metrics"] else None,
                 "net_sharpe_delta": r["gate"]["net_sharpe_delta"],
                 "rank_ic": r["metrics"]["rank_ic"] if r["metrics"] else None,
                 "icir": r["metrics"]["icir"] if r["metrics"] else None,
                 "annual_return": r["metrics"]["annual_return"] if r["metrics"] else None,
                 "max_drawdown": r["metrics"]["max_drawdown"] if r["metrics"] else None,
+                "market_beta": r["metrics"]["market_beta"] if r["metrics"] else None,
                 "daily_turnover": r["metrics"]["daily_turnover"] if r["metrics"] else None,
+                "weighting_mode": r["metrics"]["weighting_mode"] if r["metrics"] else None,
                 "positive_folds": r["gate"]["positive_folds"],
                 "total_folds": r["gate"]["total_folds"],
                 "wall_time_seconds": r["wall_time_seconds"],
@@ -488,12 +586,16 @@ def run_quant_campaign(
             "decision",
             "canary_passed",
             "net_sharpe",
+            "deflated_sharpe_ratio",
             "net_sharpe_delta",
             "rank_ic",
             "icir",
             "annual_return",
             "max_drawdown",
+            "market_beta",
             "daily_turnover",
+            "weighting_mode",
+            "tokens",
             "wall_time_seconds",
             "manual_interventions",
             "single_change",
@@ -509,12 +611,16 @@ def run_quant_campaign(
                         "decision": row["decision"],
                         "canary_passed": row["canary_passed"],
                         "net_sharpe": "" if row["net_sharpe"] is None else row["net_sharpe"],
+                        "deflated_sharpe_ratio": "" if row["deflated_sharpe_ratio"] is None else row["deflated_sharpe_ratio"],
                         "net_sharpe_delta": "" if row["net_sharpe_delta"] is None else row["net_sharpe_delta"],
                         "rank_ic": "" if row["rank_ic"] is None else row["rank_ic"],
                         "icir": "" if row["icir"] is None else row["icir"],
                         "annual_return": "" if row["annual_return"] is None else row["annual_return"],
                         "max_drawdown": "" if row["max_drawdown"] is None else row["max_drawdown"],
+                        "market_beta": "" if row["market_beta"] is None else row["market_beta"],
                         "daily_turnover": "" if row["daily_turnover"] is None else row["daily_turnover"],
+                        "weighting_mode": "" if row["weighting_mode"] is None else row["weighting_mode"],
+                        "tokens": row["tokens"],
                         "wall_time_seconds": row["wall_time_seconds"],
                         "manual_interventions": 0,
                         "single_change": row["single_change"],
@@ -534,6 +640,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=None, help="Directory holding ETF OHLCV CSVs (default: data/quant)")
     parser.add_argument("--synthetic", action="store_true", help="Use offline synthetic multi-regime market panel")
     parser.add_argument("--seed", type=int, default=42, help="Synthetic market random seed")
+    parser.add_argument("--planner", choices=("rule", "llm"), default="rule", help="Research planner mode (rule or llm)")
+    parser.add_argument("--agent-backend", default="http_api", help="AgentBackend name when --planner llm")
+    parser.add_argument("--max-iterations", type=int, default=None, help="Maximum campaign iterations")
     parser.add_argument("--no-persist", action="store_true", help="Run without writing reports/coordination files")
     args = parser.parse_args(argv)
 
@@ -544,37 +653,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         synthetic=args.synthetic,
         synthetic_seed=args.seed,
         persist_outputs=not args.no_persist,
+        planner_mode=args.planner,
+        agent_backend=args.agent_backend,
+        max_iterations=args.max_iterations,
     )
-    print(f"=== BOB-Quant Campaign Complete ({summary['data_source']}) ===")
+    print(f"=== BOB-Quant Campaign Complete ({summary['data_source']}, planner={summary['planner_mode']}) ===")
+    print(
+        f"Protected Quant Files: {'PASS' if summary['protected_quant_files']['all_ok'] else 'FAIL'} "
+        f"({summary['protected_quant_files']['verified_count']}/{summary['protected_quant_files']['total_count']})"
+    )
     print(
         f"Baseline ({summary['baseline']['experiment_id']} {summary['baseline']['name']}): "
-        f"Net Sharpe={summary['baseline']['net_sharpe']:.3f}, "
-        f"RankIC={summary['baseline']['rank_ic']:.4f}, "
-        f"MDD={summary['baseline']['max_drawdown']*100:.2f}%, "
-        f"Turnover={summary['baseline']['daily_turnover']*100:.1f}%/day"
+        f"Net Sharpe={summary['baseline']['net_sharpe']:.3f}, DSR={summary['baseline']['deflated_sharpe_ratio']:.3f}, "
+        f"RankIC={summary['baseline']['rank_ic']:.4f}, Beta={summary['baseline']['market_beta']:+.3f}, "
+        f"MDD={summary['baseline']['max_drawdown']*100:.2f}%, Turnover={summary['baseline']['daily_turnover']*100:.1f}%/day"
     )
     print(
         f"Champion ({summary['champion']['experiment_id']} {summary['champion']['name']}): "
-        f"Net Sharpe={summary['champion']['net_sharpe']:.3f} "
-        f"(Delta={summary['champion']['net_sharpe_vs_baseline']:+.3f}), "
-        f"RankIC={summary['champion']['rank_ic']:.4f}, "
-        f"MDD={summary['champion']['max_drawdown']*100:.2f}%, "
-        f"Turnover={summary['champion']['daily_turnover']*100:.1f}%/day"
+        f"Net Sharpe={summary['champion']['net_sharpe']:.3f} (Delta={summary['champion']['net_sharpe_vs_baseline']:+.3f}), "
+        f"DSR={summary['champion']['deflated_sharpe_ratio']:.3f}, "
+        f"RankIC={summary['champion']['rank_ic']:.4f}, Beta={summary['champion']['market_beta']:+.3f}, "
+        f"MDD={summary['champion']['max_drawdown']*100:.2f}%, Turnover={summary['champion']['daily_turnover']*100:.1f}%/day"
     )
     print(
-        f"Canary Blocked={summary['canary_blocked_count']}, "
-        f"Manual Interventions={summary['manual_interventions']}, "
-        f"Test Access={summary['test_access']}, "
-        f"Wall Time={summary['total_wall_time_seconds']:.2f}s"
+        f"Canary Blocked={summary['canary_blocked_count']}, Manual Interventions={summary['manual_interventions']}, "
+        f"Tokens={summary['total_llm_tokens']}, Test Access={summary['test_access']}, Wall={summary['total_wall_time_seconds']:.2f}s"
     )
     for exp in summary["experiments"]:
         sharpe_str = "BLOCKED" if exp["net_sharpe"] is None else f"{exp['net_sharpe']:+.3f}"
+        dsr_str = "n/a" if exp["deflated_sharpe_ratio"] is None else f"{exp['deflated_sharpe_ratio']:.3f}"
         ic_str = "n/a" if exp["rank_ic"] is None else f"{exp['rank_ic']:+.4f}"
+        beta_str = "n/a" if exp["market_beta"] is None else f"{exp['market_beta']:+.2f}"
         turn_str = "n/a" if exp["daily_turnover"] is None else f"{exp['daily_turnover']*100:.1f}%"
         print(
-            f"  {exp['experiment_id']} | {exp['decision']:16s} | "
-            f"Canary={'PASS' if exp['canary_passed'] else 'FAIL'} | "
-            f"Sharpe={sharpe_str:>7s} | RankIC={ic_str:>7s} | Turn={turn_str:>6s} | {exp['name']}"
+            f"  {exp['experiment_id']} | {exp['decision']:16s} | Canary={'PASS' if exp['canary_passed'] else 'FAIL'} | "
+            f"Sharpe={sharpe_str:>7s} | DSR={dsr_str:>5s} | IC={ic_str:>7s} | Beta={beta_str:>5s} | Turn={turn_str:>6s} | {exp['name']}"
         )
     return 0
 

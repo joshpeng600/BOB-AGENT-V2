@@ -9,6 +9,7 @@ from .data import (
     walk_forward_fold_slices,
 )
 from .evaluator import (
+    compute_deflated_sharpe_ratio,
     evaluate_quant_gate,
     evaluate_signal,
     evaluate_walk_forward,
@@ -16,10 +17,18 @@ from .evaluator import (
 from .factors import (
     REGISTERED_FACTORS,
     build_strategy_signal,
+    compute_crash_protected_momentum,
     compute_ema_smoothed_signal,
     compute_factor,
     compute_walk_forward_ridge_alpha,
     cross_sectional_zscore,
+)
+from .integrity import verify_quant_protected_files
+from .planner import (
+    CAUSAL_FACTOR_CATALOG,
+    LLMQuantStrategist,
+    ProposalValidationError,
+    validate_quant_proposal,
 )
 
 __all__ = [

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "algorithm": "sha256",
+  "scope": "BOB-Quant immutable evaluator and look-ahead bias canary auditor",
+  "files": [
+    {
+      "path": "src/quant/evaluator.py",
+      "sha256": "a36ed221fab1e77f27654b318a2345628149f93cb7baaf9c9a8acb0003e15c25"
+    },
+    {
+      "path": "src/quant/canary.py",
+      "sha256": "f004c1e00b03f414090a66e8c5b2e5282d3dcd24a6c947733b662487f653ec30"
+    }
+  ]
+}

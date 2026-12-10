@@ -145,6 +145,53 @@ def compute_ema_smoothed_signal(raw_signal: np.ndarray, *, span: int = 5) -> np.
     return cross_sectional_zscore(out)
 
 
+def compute_crash_protected_momentum(
+    panel: MarketPanel,
+    *,
+    long_lookback: int = 252,
+    skip_days: int = 21,
+    vol_window: int = 20,
+    regime_window: int = 252,
+) -> np.ndarray:
+    """Daniel-Moskowitz style crash-protected 12m-1m momentum (strictly causal).
+
+    During elevated market volatility regimes (trailing 20d market volatility above its
+    causal trailing median), scales down pure momentum and tilts toward trend consistency
+    to mitigate post-bear momentum crashes.
+    """
+    mom = compute_skip_week_momentum(panel, long_lookback=long_lookback, skip_days=skip_days)
+    consistency = compute_trend_consistency(panel, window=vol_window)
+    ret = _daily_returns(panel.close)
+    n_days = panel.n_days
+    mkt_ret = np.full(n_days, np.nan, dtype=np.float64)
+    mkt_ret[1:] = np.nanmean(ret[1:], axis=1)
+    out = np.full((n_days, panel.n_assets), np.nan, dtype=np.float64)
+
+    mkt_vol = np.full(n_days, np.nan, dtype=np.float64)
+    for t in range(vol_window, n_days):
+        win = mkt_ret[t - vol_window + 1 : t + 1]
+        if np.all(np.isfinite(win)):
+            mkt_vol[t] = float(np.std(win))
+
+    for t in range(long_lookback, n_days):
+        if not np.isfinite(mkt_vol[t]):
+            continue
+        hist_start = max(vol_window, t - regime_window + 1)
+        hist_vols = mkt_vol[hist_start : t + 1]
+        hist_vols = hist_vols[np.isfinite(hist_vols)]
+        med_vol = float(np.median(hist_vols)) if len(hist_vols) else mkt_vol[t]
+        ratio = mkt_vol[t] / max(med_vol, 1e-6)
+        # Calm regime -> higher momentum weight; turbulent regime -> higher consistency weight
+        w_mom = float(np.clip(1.0 / max(1.0, ratio), 0.35, 0.85))
+        w_cons = 1.0 - w_mom
+        m_row = mom[t]
+        c_row = consistency[t]
+        valid = np.isfinite(m_row) & np.isfinite(c_row)
+        if np.sum(valid) >= 3:
+            out[t, valid] = w_mom * m_row[valid] + w_cons * c_row[valid]
+    return cross_sectional_zscore(out)
+
+
 def compute_leaky_future_return(panel: MarketPanel) -> np.ndarray:
     """INTENTIONALLY LEAKY factor (peeks at t+1 close) for Look-Ahead Canary testing ONLY."""
     out = np.full((panel.n_days, panel.n_assets), np.nan, dtype=np.float64)
@@ -157,6 +204,7 @@ REGISTERED_FACTORS = {
     "mom_60d_skip5": lambda p: compute_skip_week_momentum(p, long_lookback=60, skip_days=5),
     "mom_120d": lambda p: compute_momentum(p, lookback=120),
     "mom_252d_skip21": lambda p: compute_skip_week_momentum(p, long_lookback=252, skip_days=21),
+    "crash_protected_mom_12m": lambda p: compute_crash_protected_momentum(p),
     "vol_scaled_mom_20d": lambda p: compute_vol_scaled_momentum(p, lookback=20, vol_window=20),
     "vol_scaled_mom_120d": lambda p: compute_vol_scaled_momentum(p, lookback=120, vol_window=60),
     "rev_5d": lambda p: compute_short_term_reversal(p, lookback=5),

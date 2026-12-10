@@ -209,6 +209,41 @@ def main() -> int:
         except (OSError, json.JSONDecodeError) as exc:
             failures.append(f"governance/task_contract.json: invalid JSON: {exc}")
 
+    quant_contract_path = ROOT / "governance" / "quant_task_contract.json"
+    if quant_contract_path.exists():
+        try:
+            q_doc = json.loads(quant_contract_path.read_text(encoding="utf-8"))
+            if not isinstance(q_doc, dict):
+                failures.append("governance/quant_task_contract.json: must be a JSON object")
+            else:
+                if q_doc.get("test_access_allowed") is not False:
+                    failures.append("governance/quant_task_contract.json: test_access_allowed must be false")
+                if str(q_doc.get("evaluation_split", "")).lower() == "test":
+                    failures.append("governance/quant_task_contract.json: evaluation_split must not be test")
+        except (OSError, json.JSONDecodeError) as exc:
+            failures.append(f"governance/quant_task_contract.json: invalid JSON: {exc}")
+
+    quant_protected_path = ROOT / "governance" / "quant_protected_files.json"
+    if quant_protected_path.exists():
+        import hashlib as _hashlib
+
+        try:
+            qp_doc = json.loads(quant_protected_path.read_text(encoding="utf-8"))
+            for item in qp_doc.get("files") or []:
+                rel = str(item["path"])
+                expected = str(item["sha256"]).lower()
+                target = (ROOT / rel).resolve()
+                if not target.is_file():
+                    failures.append(f"governance/quant_protected_files.json: missing protected file {rel}")
+                else:
+                    actual = _hashlib.sha256(target.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                    if actual != expected:
+                        failures.append(
+                            f"governance/quant_protected_files.json: SHA-256 mismatch for {rel}"
+                        )
+        except (OSError, KeyError, json.JSONDecodeError) as exc:
+            failures.append(f"governance/quant_protected_files.json: invalid manifest: {exc}")
+
     toml_paths = sorted((ROOT / ".codex").rglob("*.toml"))
     if toml_paths and tomllib is None:
         failures.append(".codex/*.toml: Python 3.11+ tomllib is required to validate TOML files")

@@ -21,7 +21,9 @@ def sparse_accumulate(
     mask[1:] = sorted_ids[1:] != sorted_ids[:-1]
     starts = np.flatnonzero(mask)
     active_ids = sorted_ids[starts]
-    grad_w = np.add.reduceat(flat_w[order], starts)
+    grad_w_64 = np.add.reduceat(flat_w[order].astype(np.float64), starts)
+    grad_w_64[np.abs(grad_w_64) < 1e-12] = 0.0
+    grad_w = grad_w_64.astype(np.float32)
     grad_v = np.add.reduceat(flat_v[order], starts, axis=0)
     return active_ids, grad_w, grad_v
 
@@ -149,6 +151,69 @@ class FactorizationMachine:
             self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
         return float(np.mean(np.logaddexp(0.0, -difference)))
 
+    def pairwise_grouped_step(self, positive: np.ndarray, negatives: np.ndarray) -> float:
+        """Optimize mean pairwise BPR over K negatives per positive in one update step.
+
+        For each positive i and K negatives (i, k), computes
+        mean_{i,k} log(1 + exp(score_neg[i, k] - score_pos[i]))
+        with exact zero-sum linear gradient conservation (dpos = -sum_k dneg_k).
+        When K=1, this is mathematically and numerically identical to pairwise_step
+        and to listwise_step(..., temperature=1.0).
+        """
+        pos_arr = self._validate_features(positive)
+        neg_raw = np.asarray(negatives)
+        if neg_raw.ndim != 3 or neg_raw.shape[0] != len(pos_arr) or neg_raw.shape[2] != pos_arr.shape[1]:
+            raise ValueError(
+                f"negatives must have shape (B, K, F) aligned with positive {pos_arr.shape}, got {neg_raw.shape}"
+            )
+        batch_size, k_neg, n_fields = neg_raw.shape
+        if batch_size == 0 or k_neg < 1:
+            raise ValueError("Grouped BPR batch must contain at least one positive and one negative")
+
+        neg_flat = self._validate_features(neg_raw.reshape(batch_size * k_neg, n_fields))
+        pos_scores, pos_emb, pos_sum = self.logits(pos_arr)
+        neg_scores_flat, neg_emb, neg_sum = self.logits(neg_flat)
+        neg_scores = neg_scores_flat.reshape(batch_size, k_neg)
+
+        diff = pos_scores[:, None] - neg_scores  # (B, K)
+        loss = float(np.mean(np.logaddexp(0.0, -diff)))
+
+        scale = 1.0 / float(batch_size * k_neg)
+        dneg_2d = ((1.0 - sigmoid(diff)) * scale).astype(np.float32)  # (B, K)
+        dpos = -np.sum(dneg_2d, axis=1, dtype=np.float32)
+        dneg = dneg_2d.reshape(batch_size * k_neg)
+
+        if self.optimizer_mode == "sparse":
+            flat_ids = np.concatenate((pos_arr.ravel(), neg_flat.ravel()))
+            flat_w = np.concatenate((
+                np.repeat(dpos, n_fields),
+                np.repeat(dneg, n_fields),
+            ))
+            flat_v = np.concatenate(
+                (
+                    (dpos[:, None, None] * (pos_sum[:, None, :] - pos_emb)).reshape(
+                        -1, self.V.shape[1]
+                    ),
+                    (dneg[:, None, None] * (neg_sum[:, None, :] - neg_emb)).reshape(
+                        -1, self.V.shape[1]
+                    ),
+                ),
+                axis=0,
+            )
+            active_ids, grad_w, grad_v = sparse_accumulate(flat_ids, flat_w, flat_v)
+            self._apply_sparse_adam(active_ids, grad_v, grad_w)
+        else:
+            grad_v = np.zeros_like(self.V)
+            grad_w_64 = np.zeros(self.W.shape, dtype=np.float64)
+            np.add.at(grad_w_64, pos_arr, dpos.astype(np.float64)[:, None])
+            np.add.at(grad_w_64, neg_flat, dneg.astype(np.float64)[:, None])
+            grad_w_64[np.abs(grad_w_64) < 1e-12] = 0.0
+            grad_w = grad_w_64.astype(np.float32)
+            np.add.at(grad_v, pos_arr, dpos[:, None, None] * (pos_sum[:, None, :] - pos_emb))
+            np.add.at(grad_v, neg_flat, dneg[:, None, None] * (neg_sum[:, None, :] - neg_emb))
+            self._apply_adam(grad_v + self.l2 * self.V, grad_w + self.l2 * self.W)
+        return loss
+
     def listwise_step(
         self,
         positive: np.ndarray,
@@ -183,8 +248,9 @@ class FactorizationMachine:
         loss = float(np.mean(np.log(sum_exp[:, 0]) - shifted[:, 0]))
 
         scale = inv_temp / float(batch_size)
-        dpos = ((probs[:, 0] - 1.0) * scale).astype(np.float32)
-        dneg = (probs[:, 1:].reshape(batch_size * k_neg) * scale).astype(np.float32)
+        dneg_2d = (probs[:, 1:] * scale).astype(np.float32)
+        dpos = -np.sum(dneg_2d, axis=1, dtype=np.float32)
+        dneg = dneg_2d.reshape(batch_size * k_neg)
 
         if self.optimizer_mode == "sparse":
             flat_ids = np.concatenate((pos_arr.ravel(), neg_flat.ravel()))
@@ -207,9 +273,11 @@ class FactorizationMachine:
             self._apply_sparse_adam(active_ids, grad_v, grad_w)
         else:
             grad_v = np.zeros_like(self.V)
-            grad_w = np.zeros_like(self.W)
-            np.add.at(grad_w, pos_arr, dpos[:, None])
-            np.add.at(grad_w, neg_flat, dneg[:, None])
+            grad_w_64 = np.zeros(self.W.shape, dtype=np.float64)
+            np.add.at(grad_w_64, pos_arr, dpos.astype(np.float64)[:, None])
+            np.add.at(grad_w_64, neg_flat, dneg.astype(np.float64)[:, None])
+            grad_w_64[np.abs(grad_w_64) < 1e-12] = 0.0
+            grad_w = grad_w_64.astype(np.float32)
             np.add.at(
                 grad_v,
                 pos_arr,

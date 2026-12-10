@@ -170,8 +170,9 @@ class NeuralFactorizationMachine:
         loss = float(np.mean(np.log(sum_exp[:, 0]) - shifted[:, 0]))
 
         scale = inv_temp / float(batch_size)
-        dpos = ((probs[:, 0] - 1.0) * scale).astype(np.float32)
-        dneg = (probs[:, 1:].reshape(batch_size * k_neg) * scale).astype(np.float32)
+        dneg_2d = (probs[:, 1:] * scale).astype(np.float32)
+        dpos = -np.sum(dneg_2d, axis=1, dtype=np.float32)
+        dneg = dneg_2d.reshape(batch_size * k_neg)
 
         grad_h2 = p_hid.T @ dpos + n_hid.T @ dneg
         dp_pre = (dpos[:, None] * self.h2[None, :]) * (p_hid > 0).astype(np.float32)

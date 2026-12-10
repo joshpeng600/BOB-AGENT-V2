@@ -286,8 +286,10 @@
             <th>Canary</th>
             <th>Single Change / Hypothesis</th>
             <th class="num">Net Sharpe</th>
+            <th class="num">DSR</th>
             <th class="num">&Delta;Sharpe</th>
             <th class="num">RankIC</th>
+            <th class="num">Beta</th>
             <th class="num">MDD</th>
             <th class="num">Turnover</th>
             <th class="num">Wall (s)</th>
@@ -309,9 +311,10 @@
   <section class="card">
     <div class="card-head">
       <h2>Interactive Operations Workbench</h2>
-      <div style="display:flex; gap:6px;">
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
         <button class="btn active" id="wb-tab-auth" onclick="selectWorkbenchTab('auth')">Human Gate Authorization Builder</button>
         <button class="btn" id="wb-tab-sandbox" onclick="selectWorkbenchTab('sandbox')">Local Multi-Seed Sandbox Launcher</button>
+        <button class="btn" id="wb-tab-quant" onclick="selectWorkbenchTab('quant')">Live Quant Factor &amp; Canary Lab</button>
       </div>
     </div>
 
@@ -355,6 +358,47 @@
         <button class="btn active" id="sb-run-btn" onclick="triggerSandboxRun()">Run Bounded Sandbox / Build CLI Command</button>
       </div>
       <pre class="code-out" id="sb-output">Select spec/configs and seeds to launch a governed local A -> B -> E -> A sandbox cycle.</pre>
+    </div>
+
+    <div id="wb-panel-quant" style="display:none;">
+      <div class="form-grid">
+        <div class="field">
+          <label>Strategy Mode</label>
+          <select id="ql-kind">
+            <option value="walk_forward_ridge">walk_forward_ridge (4-factor Ridge)</option>
+            <option value="single_factor">single_factor</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Single Factor (for single_factor mode)</label>
+          <select id="ql-factor"></select>
+        </div>
+        <div class="field">
+          <label>Portfolio Weighting</label>
+          <select id="ql-weighting">
+            <option value="inv_vol">inv_vol (Causal Risk-Parity)</option>
+            <option value="equal">equal (Equal Weight)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Causal EMA Span (1-30)</label>
+          <input id="ql-ema" type="number" min="1" max="30" value="10" />
+        </div>
+        <div class="field">
+          <label>Rebalance Buffer (0.0-0.8)</label>
+          <input id="ql-buffer" type="number" step="0.05" min="0" max="0.8" value="0.35" />
+        </div>
+        <div class="field">
+          <label>Transaction Cost (bps one-way)</label>
+          <input id="ql-cost" type="number" step="1" min="0" max="50" value="10" />
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+        <button class="btn active" onclick="runLiveQuantBacktest()">Run Live Canary + 3-Fold Walk-Forward Backtest</button>
+        <span id="ql-status-badge"></span>
+      </div>
+      <div class="chart-box" id="ql-live-chart" style="display:none; margin-bottom:10px;"></div>
+      <pre class="code-out" id="ql-output">Pick a strategy (or select single_factor + leaky_future_return to watch Role E Canary block look-ahead bias live). Works in --serve mode.</pre>
     </div>
   </section>
 </div>
@@ -650,13 +694,70 @@ function renderPlatform() {
   fillSelect("sb-spec", files.experiment_specs);
   fillSelect("sb-base", files.approved_configs);
   fillSelect("sb-cand", files.candidate_configs);
+  const qFactors = (DATA.quant && DATA.quant.available_factors) || [];
+  fillSelect("ql-factor", qFactors);
 }
 
 function selectWorkbenchTab(tab) {
   document.getElementById("wb-tab-auth").classList.toggle("active", tab === "auth");
   document.getElementById("wb-tab-sandbox").classList.toggle("active", tab === "sandbox");
+  document.getElementById("wb-tab-quant").classList.toggle("active", tab === "quant");
   document.getElementById("wb-panel-auth").style.display = tab === "auth" ? "block" : "none";
   document.getElementById("wb-panel-sandbox").style.display = tab === "sandbox" ? "block" : "none";
+  document.getElementById("wb-panel-quant").style.display = tab === "quant" ? "block" : "none";
+}
+
+async function runLiveQuantBacktest() {
+  const payload = {
+    kind: document.getElementById("ql-kind").value,
+    factor: document.getElementById("ql-factor").value,
+    weighting_mode: document.getElementById("ql-weighting").value,
+    ema_span: Number(document.getElementById("ql-ema").value || 10),
+    rebalance_buffer: Number(document.getElementById("ql-buffer").value || 0.35),
+    transaction_cost_bps: Number(document.getElementById("ql-cost").value || 10),
+  };
+  const out = document.getElementById("ql-output");
+  const badge = document.getElementById("ql-status-badge");
+  const chart = document.getElementById("ql-live-chart");
+  if (!(DATA.meta && DATA.meta.live_server)) {
+    out.textContent = "Offline snapshot mode. Start the live server to run interactive Quant Canary + Walk-Forward backtests:\n\n"
+      + "python3 tools/control_tower.py --serve --port 8765\n\nPayload preview:\n"
+      + JSON.stringify(payload, null, 2);
+    return;
+  }
+  out.textContent = "Running Role E Look-Ahead Canary + 3-Fold Walk-Forward evaluation (test_access=false)...";
+  badge.innerHTML = "";
+  chart.style.display = "none";
+  try {
+    const res = await fetch("/api/quant-backtest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    const passed = data.canary_audit && data.canary_audit.passed;
+    badge.innerHTML = `<span class="pill ${passed ? "accept" : "reject"}">${passed ? "CANARY PASS" : "LEAK BLOCKED"}</span>`;
+    const curve = data.equity_curve || [];
+    if (curve.length >= 2) {
+      const W = 540, H = 160, padL = 48, padR = 16, padT = 14, padB = 24;
+      const vals = curve.map(p => p.nav).concat([1.0]);
+      const minV = Math.min(...vals) - 0.015, maxV = Math.max(...vals) + 0.015;
+      const sx = i => padL + (i / Math.max(1, curve.length - 1)) * (W - padL - padR);
+      const sy = v => padT + (1 - (v - minV) / Math.max(1e-6, maxV - minV)) * (H - padT - padB);
+      const dPath = curve.map((p, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${sy(p.nav).toFixed(1)}`).join(" ");
+      chart.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
+        <line x1="${padL}" y1="${sy(1.0).toFixed(1)}" x2="${W - padR}" y2="${sy(1.0).toFixed(1)}" stroke="#30363d" stroke-dasharray="3,3" />
+        <path d="${dPath}" fill="none" stroke="#58a6ff" stroke-width="2.2" />
+        <text x="${padL}" y="${H - 6}" fill="#8b949e" font-size="10">${esc(curve[0].date)}</text>
+        <text x="${W - padR}" y="${H - 6}" fill="#8b949e" font-size="10" text-anchor="end">${esc(curve[curve.length - 1].date)}</text>
+      </svg>`;
+      chart.style.display = "block";
+    }
+    const { equity_curve, ...compact } = data;
+    out.textContent = JSON.stringify(compact, null, 2);
+  } catch (err) {
+    out.textContent = "Quant backtest error: " + String(err);
+  }
 }
 
 async function generateAuthSnippet() {
@@ -759,8 +860,9 @@ function renderQuant() {
   const s = q.summary;
   const champ = s.champion || {};
   const base = s.baseline || {};
+  const qp = q.protected_files || s.protected_quant_files || {};
   document.getElementById("quant-subtitle").textContent =
-    `${s.data_source || "quant"} · T+${s.execution_lag_days || 1} · ${s.transaction_cost_bps || 10} bps · Canary Blocked=${s.canary_blocked_count || 0} · Manual Interventions=${s.manual_interventions || 0} · TEST_ACCESS=FALSE`;
+    `${s.data_source || "quant"} · T+${s.execution_lag_days || 1} · ${s.transaction_cost_bps || 10} bps · Protected=${qp.verified_count || 0}/${qp.total_count || 2} · Canary Blocked=${s.canary_blocked_count || 0} · Manual=${s.manual_interventions || 0} · TEST_ACCESS=FALSE`;
 
   const delta = Number(champ.net_sharpe_vs_baseline || 0);
   document.getElementById("quant-kpis").innerHTML = [
@@ -770,14 +872,14 @@ function renderQuant() {
       sub: `${champ.experiment_id || ""} (${champ.name || ""}) · ${delta >= 0 ? "+" : ""}${delta.toFixed(3)} vs base`,
     },
     {
-      label: "OOS RankIC / ICIR",
-      value: `${Number(champ.rank_ic || 0) >= 0 ? "+" : ""}${Number(champ.rank_ic || 0).toFixed(4)}`,
-      sub: `ICIR ${Number(champ.icir || 0).toFixed(3)} · Base RankIC ${Number(base.rank_ic || 0).toFixed(4)}`,
+      label: "DSR & Market Beta",
+      value: `DSR ${Number(champ.deflated_sharpe_ratio || 0).toFixed(3)}`,
+      sub: `Beta vs SPY ${Number(champ.market_beta || 0) >= 0 ? "+" : ""}${Number(champ.market_beta || 0).toFixed(3)} · Weighting=${champ.weighting_mode || "equal"}`,
     },
     {
-      label: "OOS Max Drawdown",
-      value: `${(Number(champ.max_drawdown || 0) * 100).toFixed(2)}%`,
-      sub: `Reduced from baseline ${(Number(base.max_drawdown || 0) * 100).toFixed(2)}%`,
+      label: "OOS RankIC / Max Drawdown",
+      value: `${Number(champ.rank_ic || 0) >= 0 ? "+" : ""}${Number(champ.rank_ic || 0).toFixed(4)}`,
+      sub: `MDD ${(Number(champ.max_drawdown || 0) * 100).toFixed(2)}% (base ${(Number(base.max_drawdown || 0) * 100).toFixed(2)}%)`,
     },
     {
       label: "Daily Turnover & Canary",
@@ -850,8 +952,10 @@ function renderQuant() {
         <td><span class="pill ${canaryCls}">${e.canary_passed ? "PASS" : "LEAK BLOCKED"}</span></td>
         <td><strong>${esc(e.name)}</strong><br/><span style="color:var(--muted);font-size:11px;">${esc(e.single_change)}</span></td>
         <td class="num">${e.net_sharpe == null ? "BLOCKED" : fmtNum(e.net_sharpe, 3)}</td>
+        <td class="num">${e.deflated_sharpe_ratio == null ? "—" : fmtNum(e.deflated_sharpe_ratio, 3)}</td>
         <td class="num ${e.net_sharpe_delta > 0 ? "delta-pos" : (e.net_sharpe_delta < 0 ? "delta-neg" : "")}">${e.net_sharpe_delta == null ? "—" : (e.net_sharpe_delta >= 0 ? "+" : "") + fmtNum(e.net_sharpe_delta, 3)}</td>
         <td class="num">${e.rank_ic == null ? "—" : fmtNum(e.rank_ic, 4)}</td>
+        <td class="num">${e.market_beta == null ? "—" : (e.market_beta >= 0 ? "+" : "") + fmtNum(e.market_beta, 2)}</td>
         <td class="num">${e.max_drawdown == null ? "—" : (Number(e.max_drawdown) * 100).toFixed(1) + "%"}</td>
         <td class="num">${e.daily_turnover == null ? "—" : (Number(e.daily_turnover) * 100).toFixed(1) + "%"}</td>
         <td class="num">${fmtNum(e.wall_time_seconds, 2)}</td>

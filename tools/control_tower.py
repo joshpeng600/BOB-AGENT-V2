@@ -356,14 +356,171 @@ def run_sandbox_from_payload(
     )
 
 
+def run_quant_backtest_from_payload(
+    repo: Path, payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Run an interactive, anti-leakage BOB-Quant Canary + Walk-Forward backtest from UI JSON."""
+    from src.quant.canary import run_lookahead_canary_audit
+    from src.quant.data import (
+        generate_synthetic_market_panel,
+        load_market_panel,
+        walk_forward_fold_slices,
+    )
+    from src.quant.evaluator import VALID_WEIGHTING_MODES, evaluate_walk_forward
+    from src.quant.factors import REGISTERED_FACTORS, build_strategy_signal
+    from src.quant.integrity import verify_quant_protected_files
+
+    repo = repo.resolve()
+    integrity = verify_quant_protected_files(repo)
+    if not integrity["all_ok"]:
+        raise CycleError(f"protected quant evaluator/canary check failed: {integrity}")
+
+    contract = load_json(repo / "governance" / "quant_task_contract.json")
+    if contract.get("test_access_allowed") is not False:
+        raise CycleError("quant_task_contract must enforce test_access_allowed=false")
+
+    kind = str(payload.get("kind", "single_factor")).strip()
+    ema_span = int(payload.get("ema_span", 10))
+    if not 1 <= ema_span <= 30:
+        raise CycleError("ema_span must be between 1 and 30")
+    rebalance_buffer = float(payload.get("rebalance_buffer", 0.30))
+    if not 0.0 <= rebalance_buffer <= 0.8:
+        raise CycleError("rebalance_buffer must be between 0.0 and 0.8")
+    cost_bps = float(payload.get("transaction_cost_bps", contract.get("transaction_cost_bps", 10.0)))
+    if not 0.0 <= cost_bps <= 50.0:
+        raise CycleError("transaction_cost_bps must be between 0 and 50")
+    weighting_mode = str(payload.get("weighting_mode", "inv_vol")).strip()
+    if weighting_mode not in VALID_WEIGHTING_MODES:
+        raise CycleError(f"weighting_mode must be one of {VALID_WEIGHTING_MODES}")
+
+    strategy: dict[str, Any] = {
+        "kind": kind,
+        "ema_span": ema_span,
+        "rebalance_buffer": rebalance_buffer,
+        "weighting_mode": weighting_mode,
+    }
+    if kind == "single_factor":
+        factor = str(payload.get("factor", "mom_252d_skip21")).strip()
+        if factor not in REGISTERED_FACTORS:
+            raise CycleError(f"unknown factor {factor!r}")
+        strategy["factor"] = factor
+    elif kind == "walk_forward_ridge":
+        raw_factors = payload.get("factors") or [
+            "crash_protected_mom_12m",
+            "mom_252d_skip21",
+            "vol_scaled_mom_120d",
+            "vol_price_confirm_20d",
+        ]
+        if isinstance(raw_factors, str):
+            factors = [f.strip() for f in raw_factors.split(",") if f.strip()]
+        else:
+            factors = [str(f).strip() for f in raw_factors if str(f).strip()]
+        if len(factors) < 2 or any(f not in REGISTERED_FACTORS for f in factors):
+            raise CycleError("walk_forward_ridge requires at least 2 registered factors")
+        strategy["factors"] = factors
+        strategy["ridge_alpha"] = float(payload.get("ridge_alpha", 50.0))
+        strategy["horizon"] = int(payload.get("horizon", 10))
+    else:
+        raise CycleError(f"unsupported quant backtest kind: {kind!r}")
+
+    data_mode = str(payload.get("data_mode", "auto")).strip().lower()
+    real_dir = repo / "data" / "quant"
+    use_real = data_mode == "real" or (data_mode == "auto" and real_dir.is_dir() and any(real_dir.glob("*.csv")))
+    if use_real:
+        panel = load_market_panel(
+            real_dir,
+            symbols=contract.get("universe"),
+            max_date=str(contract["maximum_development_date"]),
+            allow_test=False,
+        )
+        valid_start, valid_end = contract["splits"]["valid"]
+        data_source = f"public_etf_ohlcv({panel.n_assets} ETFs)"
+    else:
+        panel = generate_synthetic_market_panel(n_days=1260, n_assets=16, seed=42)
+        valid_start = panel.dates[int(panel.n_days * 0.70)]
+        valid_end = panel.dates[-1]
+        data_source = "synthetic_market(seed=42)"
+
+    folds = walk_forward_fold_slices(
+        panel.dates,
+        valid_start=str(valid_start),
+        valid_end=str(valid_end),
+        n_folds=int(contract.get("walk_forward_folds", 3)),
+    )
+    probe_train_end = int(folds[0]["train_end_idx"])
+    probe_indices = (
+        [probe_train_end, int(folds[0]["eval_end_idx"]), int(folds[1]["eval_end_idx"])]
+        if kind == "walk_forward_ridge"
+        else [max(65, int(probe_train_end * 0.60)), probe_train_end, int(folds[1]["eval_start_idx"])]
+    )
+    canary = run_lookahead_canary_audit(
+        panel,
+        lambda p: build_strategy_signal(p, strategy, train_end_idx=probe_train_end)[0],
+        probe_indices=probe_indices,
+    )
+    if not canary["passed"]:
+        return {
+            "status": "REJECT_LOOKAHEAD",
+            "data_source": data_source,
+            "strategy": strategy,
+            "canary_audit": canary,
+            "metrics": None,
+            "equity_curve": [],
+            "test_access": False,
+        }
+
+    wf = evaluate_walk_forward(
+        panel,
+        strategy,
+        folds,
+        transaction_cost_bps=cost_bps,
+        top_quantile=float(contract.get("top_quantile", 0.25)),
+        market_neutral=bool(contract.get("market_neutral", True)),
+        n_trials=1,
+    )
+    return {
+        "status": "CAUSALITY_VERIFIED_BACKTEST_COMPLETE",
+        "data_source": data_source,
+        "strategy": strategy,
+        "canary_audit": canary,
+        "metrics": {
+            "net_sharpe": wf["net_sharpe"],
+            "deflated_sharpe_ratio": wf["deflated_sharpe_ratio"],
+            "rank_ic": wf["rank_ic"],
+            "icir": wf["icir"],
+            "annual_return": wf["annual_return"],
+            "max_drawdown": wf["max_drawdown"],
+            "market_beta": wf["market_beta"],
+            "daily_turnover": wf["daily_turnover"],
+            "weighting_mode": wf["weighting_mode"],
+            "transaction_cost_bps": cost_bps,
+        },
+        "per_fold": wf["per_fold"],
+        "equity_curve": wf["equity_curve"],
+        "test_access": False,
+    }
+
+
 def _load_quant_overview(repo: Path) -> dict[str, Any]:
-    """Load BOB-Quant task contract and latest campaign summary if present."""
+    """Load BOB-Quant task contract, protected hashes, and latest campaign summary."""
     contract_path = repo / "governance" / "quant_task_contract.json"
     summary_path = repo / "reports" / "quant_campaign_summary.json"
+    available_factors: list[str] = []
+    protected_quant: dict[str, Any] = {"all_ok": False, "verified_count": 0, "total_count": 0, "files": []}
+    try:
+        from src.quant.factors import REGISTERED_FACTORS
+        from src.quant.integrity import verify_quant_protected_files
+
+        available_factors = sorted(REGISTERED_FACTORS)
+        protected_quant = verify_quant_protected_files(repo)
+    except Exception:
+        pass
     out: dict[str, Any] = {
         "available": False,
         "contract": None,
         "summary": None,
+        "protected_files": protected_quant,
+        "available_factors": available_factors,
         "test_access": False,
     }
     if contract_path.is_file():
@@ -594,6 +751,9 @@ def create_control_tower_server(
                     return
                 if self.path == "/api/sandbox-run":
                     self._send_json(200, run_sandbox_from_payload(repo, payload))
+                    return
+                if self.path == "/api/quant-backtest":
+                    self._send_json(200, run_quant_backtest_from_payload(repo, payload))
                     return
                 self._send_json(404, {"error": f"unknown endpoint: {self.path}"})
             except ForbiddenOriginError as exc:

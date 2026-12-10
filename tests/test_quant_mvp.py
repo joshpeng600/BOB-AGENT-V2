@@ -168,7 +168,7 @@ class QuantMvpTests(unittest.TestCase):
         )
         self.assertFalse(summary["test_access"])
         self.assertEqual(summary["manual_interventions"], 0)
-        self.assertEqual(summary["total_iterations"], 7)
+        self.assertEqual(summary["total_iterations"], 8)
         self.assertEqual(summary["canary_blocked_count"], 1)
         self.assertEqual(len(summary["folds"]), 3)
         self.assertGreater(len(summary["champion"]["equity_curve"]), 50)

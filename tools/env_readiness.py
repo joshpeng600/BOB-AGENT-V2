@@ -14,6 +14,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.models import list_models, optional_plugins_status
+from src.quant.integrity import verify_quant_protected_files
 from tools.common import (
     OFFICIAL_LOG_FILES,
     REQUIRED_STATIC_FILES,
@@ -166,6 +167,7 @@ def collect_env_readiness(
             f"--output-dir artifacts/{exp_id} --seed 0 --mode valid-only"
         )
 
+    quant_protected = verify_quant_protected_files(repo_root)
     return {
         "repo_root": str(repo_root),
         "test_access": False,
@@ -174,6 +176,7 @@ def collect_env_readiness(
             "verified_count": protected_count,
             "error": protected_error,
         },
+        "quant_protected_files": quant_protected,
         "task_contract": {
             "task_id": task_contract.task_id,
             "evaluation_split": task_contract.evaluation_split,
@@ -197,6 +200,8 @@ def _format_human(report: dict[str, Any]) -> str:
         "=== BOB-AGENT-V2 Environment & Experiment Readiness ===",
         f"Protected starter files : {'PASS' if report['protected_files']['all_ok'] else 'FAIL'} "
         f"({report['protected_files']['verified_count']} files)",
+        f"Protected quant files   : {'PASS' if report['quant_protected_files']['all_ok'] else 'FAIL'} "
+        f"({report['quant_protected_files']['verified_count']}/{report['quant_protected_files']['total_count']} files)",
         f"Task contract           : {report['task_contract']['task_id']} "
         f"(split={report['task_contract']['evaluation_split']}, test_access={report['task_contract']['test_access_allowed']})",
     ]

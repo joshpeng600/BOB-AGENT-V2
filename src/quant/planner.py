@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -99,6 +100,8 @@ def validate_quant_proposal(
 
     if kind == "single_factor":
         factor = str(raw_strategy.get("factor", "")).strip()
+        if not factor and isinstance(raw_strategy.get("factors"), list) and len(raw_strategy["factors"]) == 1:
+            factor = str(raw_strategy["factors"][0]).strip()
         if factor not in allowed_factors:
             raise ProposalValidationError(
                 f"unknown or disallowed factor {factor!r}; allowed: {sorted(allowed_factors)}"
@@ -182,9 +185,11 @@ def build_strategist_prompt(
         f"Supported weighting_mode: {list(VALID_WEIGHTING_MODES)} (equal or inv_vol risk-parity)",
         f"Train-only EDA: {json.dumps(eda, ensure_ascii=False)}",
         f"Recent iteration history: {json.dumps(compact_history, ensure_ascii=False)}",
-        "Return ONLY a JSON object with keys: name, single_change, hypothesis, reasoning, strategy.",
-        'Example strategy: {"kind": "walk_forward_ridge", "factors": ["mom_252d_skip21", "crash_protected_mom_12m"], '
-        '"ridge_alpha": 40.0, "horizon": 10, "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+        "Return ONLY a valid JSON object (no prose) with keys: name, single_change, hypothesis, reasoning, strategy.",
+        "Exact strategy schemas by kind:",
+        '  1) single_factor: {"kind": "single_factor", "factor": "<one_factor_from_list>", "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+        '  2) weighted_blend: {"kind": "weighted_blend", "weights": {"mom_252d_skip21": 0.6, "crash_protected_mom_12m": 0.4}, "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
+        '  3) walk_forward_ridge: {"kind": "walk_forward_ridge", "factors": ["mom_252d_skip21", "crash_protected_mom_12m"], "ridge_alpha": 40.0, "horizon": 10, "ema_span": 10, "rebalance_buffer": 0.30, "weighting_mode": "inv_vol"}',
     ]
     if repair_error:
         lines.append(
@@ -224,11 +229,13 @@ class LLMQuantStrategist:
                 "Export your key or use --planner rule for offline deterministic mode."
             )
         model = os.environ.get("BOB_AGENT_API_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
+        max_tokens = int(os.environ.get("BOB_AGENT_API_MAX_TOKENS", "2048"))
         url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
         body = json.dumps(
             {
                 "model": model,
                 "temperature": 0.2,
+                "max_tokens": max_tokens,
                 "messages": [
                     {
                         "role": "system",
@@ -241,15 +248,30 @@ class LLMQuantStrategist:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            raise CycleError(f"http_api returned HTTP {exc.code}: {detail}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise CycleError(f"http_api request failed: {exc}") from exc
+
+        data: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+                last_exc = CycleError(f"http_api returned HTTP {exc.code}: {detail}")
+                if exc.code in {502, 503, 504} and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise last_exc from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_exc = CycleError(f"http_api request failed: {exc}")
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise last_exc from exc
+        if data is None:
+            raise last_exc or CycleError("http_api returned no response")
 
         choices = data.get("choices") or []
         content = ""
@@ -318,6 +340,11 @@ class LLMQuantStrategist:
         output_tokens = 0
         attempts = 0
         recovery_events: list[str] = []
+        prior_strategy_keys = {
+            json.dumps(r.get("strategy", {}), sort_keys=True): str(r.get("experiment_id", ""))
+            for r in history
+            if isinstance(r.get("strategy"), Mapping)
+        }
 
         for attempt in range(self.max_retries + 1):
             attempts = attempt + 1
@@ -334,6 +361,12 @@ class LLMQuantStrategist:
             try:
                 parsed = extract_json_object(raw_text)
                 validated = validate_quant_proposal(parsed, experiment_id=experiment_id)
+                strategy_key = json.dumps(validated["strategy"], sort_keys=True)
+                if strategy_key in prior_strategy_keys:
+                    dup_id = prior_strategy_keys[strategy_key]
+                    raise ProposalValidationError(
+                        f"duplicate strategy identical to {dup_id}; propose a different factor, model, or parameter"
+                    )
                 return validated, {
                     "planner_mode": "llm",
                     "llm_backend": self.backend_name,

@@ -9,6 +9,8 @@ from src.models.fm import sigmoid, sparse_accumulate
 class NeuralFactorizationMachine:
     """NFM: linear term + bi-interaction pooling vector -> ReLU hidden layer -> scalar score."""
 
+    checkpoint_model_name = "neural_fm"
+
     def __init__(
         self,
         feature_dim: int,
@@ -33,6 +35,11 @@ class NeuralFactorizationMachine:
             np.float32
         )
 
+        self.checkpoint_params = {
+            "feature_dim": int(feature_dim),
+            "embedding_dim": int(embedding_dim),
+            "hidden_dim": int(hidden_dim),
+        }
         self.learning_rate = float(learning_rate)
         self.l2 = float(l2)
 

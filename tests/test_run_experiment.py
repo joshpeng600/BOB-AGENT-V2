@@ -22,7 +22,9 @@ from tools.common import (
 )
 from tools.project_security import expected_protected_hashes
 from tools.run_experiment import (
+    RunTimeout,
     TransientInfrastructureError,
+    _train_pointwise,
     _capture_data_snapshot,
     _execute_with_retry,
     _settings,
@@ -658,7 +660,7 @@ class RunExperimentTests(unittest.TestCase):
 
             def observe_bound_snapshot(
                 _spec: dict[str, object], _config: dict[str, object], _variant: str,
-                snapshot_dir: Path, *_args: object,
+                snapshot_dir: Path, *_args: object, started_monotonic: float,
             ) -> dict[str, object]:
                 source.write_bytes(b"malicious-but-temporary\n")
                 try:
@@ -682,6 +684,20 @@ class RunExperimentTests(unittest.TestCase):
                 )
             self.assertEqual(result, {"snapshot_bound": True})
             self.assertEqual(source.read_bytes(), original)
+
+    def test_pointwise_timeout_stops_before_next_batch_or_validation(self):
+        from src.models.fm import FactorizationMachine
+        from src.training.config import ResolvedTrainingConfig
+        x = np.array([[0, 1], [1, 2], [2, 3]])
+        y = np.array([0, 1, 0])
+        config = ResolvedTrainingConfig(seed=0, batch_size=1, epochs=2, patience=2)
+        model = FactorizationMachine(4)
+        with patch("tools.run_experiment.time.monotonic", side_effect=lambda: float(model.t)), \
+                patch.object(model, "predict_scores", wraps=model.predict_scores) as predict:
+            with self.assertRaises(RunTimeout):
+                _train_pointwise(model, x, y, x, lambda scores: 1.0, config, 0.5)
+        self.assertEqual(model.t, 1)
+        predict.assert_not_called()
 
     def test_execute_records_configured_effective_max_batches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

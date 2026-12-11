@@ -11,7 +11,7 @@ Implements:
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence
 
 import numpy as np
 
@@ -222,6 +222,15 @@ def _compute_market_beta(strategy_rets: np.ndarray, benchmark_rets: np.ndarray) 
     return round(cov / var_b, 6)
 
 
+class _DailyReturn(NamedTuple):
+    date: str
+    gross: float
+    net: float
+    benchmark: float
+    turnover: float
+    rank_ic: float | None
+
+
 def evaluate_signal(
     panel: MarketPanel,
     signal: np.ndarray,
@@ -241,6 +250,18 @@ def evaluate_signal(
     next-day return ``close[t+1] / close[t] - 1``. Transaction costs are charged on one-way
     turnover ``sum(|w[t] - w[t-1]|) * (transaction_cost_bps / 10000)``.
     """
+    days = _daily_returns(
+        panel, signal, eval_start_idx, eval_end_idx, transaction_cost_bps,
+        top_quantile, market_neutral, weighting_mode, rebalance_buffer,
+    )
+    return _summarize(days, transaction_cost_bps, weighting_mode, n_trials)
+
+
+def _daily_returns(
+    panel: MarketPanel, signal: np.ndarray, eval_start_idx: int, eval_end_idx: int,
+    transaction_cost_bps: float, top_quantile: float, market_neutral: bool,
+    weighting_mode: str, rebalance_buffer: float,
+) -> list[_DailyReturn]:
     sig = np.asarray(signal, dtype=np.float64)
     if sig.shape != (panel.n_days, panel.n_assets):
         raise ValueError(f"signal shape mismatch: expected {(panel.n_days, panel.n_assets)}, got {sig.shape}")
@@ -252,13 +273,7 @@ def evaluate_signal(
     vol_matrix = _causal_trailing_vol(panel.close, window=20) if weighting_mode == "inv_vol" else None
     spy_idx = panel.symbols.index("SPY") if "SPY" in panel.symbols else None
 
-    gross_rets: list[float] = []
-    net_rets: list[float] = []
-    bench_rets: list[float] = []
-    turnovers: list[float] = []
-    rank_ics: list[float] = []
-    curve_dates: list[str] = []
-
+    days = []
     for t in range(eval_start_idx, eval_end_idx):
         next_ret = panel.close[t + 1] / np.maximum(panel.close[t], 1e-12) - 1.0
         w = _target_weights(
@@ -273,21 +288,22 @@ def evaluate_signal(
         turnover = float(np.sum(np.abs(w - prev_w)))
         gross = float(np.sum(w * next_ret))
         net = gross - turnover * cost_rate
-        gross_rets.append(gross)
-        net_rets.append(net)
-        bench_rets.append(float(next_ret[spy_idx]) if spy_idx is not None else float(np.mean(next_ret)))
-        turnovers.append(turnover)
-        curve_dates.append(panel.dates[t + 1])
-
-        ic = _spearman_corr(sig[t], next_ret)
-        if ic is not None:
-            rank_ics.append(ic)
+        benchmark = float(next_ret[spy_idx]) if spy_idx is not None else float(np.mean(next_ret))
+        days.append(_DailyReturn(
+            panel.dates[t + 1], gross, net, benchmark, turnover, _spearman_corr(sig[t], next_ret)
+        ))
         prev_w = w
+    return days
 
-    net_arr = np.asarray(net_rets, dtype=np.float64)
-    gross_arr = np.asarray(gross_rets, dtype=np.float64)
-    bench_arr = np.asarray(bench_rets, dtype=np.float64)
-    turn_arr = np.asarray(turnovers, dtype=np.float64)
+
+def _summarize(
+    days: Sequence[_DailyReturn], transaction_cost_bps: float, weighting_mode: str, n_trials: int
+) -> dict[str, Any]:
+    net_arr = np.asarray([day.net for day in days])
+    gross_arr = np.asarray([day.gross for day in days])
+    bench_arr = np.asarray([day.benchmark for day in days])
+    turn_arr = np.asarray([day.turnover for day in days])
+    rank_ics = [day.rank_ic for day in days if day.rank_ic is not None]
     n_obs = len(net_arr)
 
     nav = np.cumprod(1.0 + net_arr)
@@ -317,8 +333,8 @@ def evaluate_signal(
     icir = float(rank_ic_mean / rank_ic_std) if rank_ic_std > 1e-12 else 0.0
 
     equity_curve = [
-        {"date": dt, "nav": round(float(v), 6), "drawdown": round(float(dd), 6)}
-        for dt, v, dd in zip(curve_dates, nav, drawdowns)
+        {"date": day.date, "nav": round(float(v), 6), "drawdown": round(float(dd), 6)}
+        for day, v, dd in zip(days, nav, drawdowns)
     ]
 
     return {
@@ -356,92 +372,77 @@ def evaluate_walk_forward(
     """Run expanding-window Walk-Forward OOS evaluation across all validation folds."""
     rebalance_buffer = float(strategy_spec.get("rebalance_buffer", 0.0))
     weighting_mode = str(strategy_spec.get("weighting_mode", "equal"))
-    fold_results: list[dict[str, Any]] = []
-    stitched_curve: list[dict[str, Any]] = []
-    stitched_daily_rets: list[float] = []
-    running_nav = 1.0
-    running_peak = 1.0
-    fitted_meta: list[dict[str, Any]] = []
+    if not folds:
+        raise ValueError("walk-forward evaluation requires at least one fold")
 
+    first = int(folds[0]["eval_start_idx"])
+    last = int(folds[-1]["eval_end_idx"])
+    signal = np.full_like(panel.close, np.nan, dtype=np.float64)
+    fitted_meta = []
+    next_start = first
     for fold in folds:
-        signal, meta = build_strategy_signal(
-            panel,
-            strategy_spec,
-            train_end_idx=int(fold["train_end_idx"]),
-        )
+        start, end = int(fold["eval_start_idx"]), int(fold["eval_end_idx"])
+        train_end = int(fold["train_end_idx"])
+        if start != next_start or not 0 <= train_end < start < end < panel.n_days:
+            raise ValueError("walk-forward folds must be consecutive with training before evaluation")
+        fitted, meta = build_strategy_signal(panel, strategy_spec, train_end_idx=train_end)
+        # The outgoing model sets the last close's position. The next model
+        # takes over at its first close, after that overnight return is earned.
+        signal[start:end + 1] = fitted[start:end + 1]
         fitted_meta.append({"fold": int(fold["fold"]), "weighting_mode": weighting_mode, **meta})
-        res = evaluate_signal(
-            panel,
-            signal,
-            eval_start_idx=int(fold["eval_start_idx"]),
-            eval_end_idx=int(fold["eval_end_idx"]),
-            transaction_cost_bps=transaction_cost_bps,
-            top_quantile=top_quantile,
-            market_neutral=market_neutral,
-            weighting_mode=weighting_mode,
-            rebalance_buffer=rebalance_buffer,
-            n_trials=n_trials,
-        )
-        fold_curve = res.pop("equity_curve")
-        prev_fold_nav = 1.0
-        for pt in fold_curve:
-            day_ret = (pt["nav"] / prev_fold_nav) - 1.0
-            prev_fold_nav = pt["nav"]
-            stitched_daily_rets.append(day_ret)
-            running_nav *= 1.0 + day_ret
-            running_peak = max(running_peak, running_nav)
-            dd = 1.0 - (running_nav / max(running_peak, 1e-12))
-            stitched_curve.append(
-                {"date": pt["date"], "nav": round(running_nav, 6), "drawdown": round(dd, 6)}
-            )
+        next_start = end + 1
 
-        fold_results.append(
-            {
-                "fold": int(fold["fold"]),
-                "train_end_date": fold["train_end_date"],
-                "eval_start_date": fold["eval_start_date"],
-                "eval_end_date": fold["eval_end_date"],
-                **res,
-            }
-        )
-
-    sharpes = [r["net_sharpe"] for r in fold_results]
-    gross_sharpes = [r["gross_sharpe"] for r in fold_results]
-    ics = [r["rank_ic"] for r in fold_results]
-    icirs = [r["icir"] for r in fold_results]
-    ann_rets = [r["annual_return"] for r in fold_results]
-    ann_vols = [r["annual_volatility"] for r in fold_results]
-    turns = [r["daily_turnover"] for r in fold_results]
-    betas = [r["market_beta"] for r in fold_results]
-    wins = [r["win_rate"] for r in fold_results]
-    stitched_mdd = max((pt["drawdown"] for pt in stitched_curve), default=0.0)
-    stitched_total = stitched_curve[-1]["nav"] - 1.0 if stitched_curve else 0.0
-    stitched_dsr = compute_deflated_sharpe_ratio(stitched_daily_rets, n_trials=n_trials)
-
+    days = _daily_returns(
+        panel, signal, first, last, transaction_cost_bps, top_quantile, market_neutral,
+        weighting_mode, rebalance_buffer,
+    )
+    overall = _summarize(days, transaction_cost_bps, weighting_mode, n_trials)
+    fold_results = []
+    for fold in folds:
+        # Attribute each return once by its realization date.
+        lo = max(0, int(fold["eval_start_idx"]) - first - 1)
+        hi = int(fold["eval_end_idx"]) - first
+        metrics = _summarize(days[lo:hi], transaction_cost_bps, weighting_mode, n_trials)
+        metrics.pop("equity_curve")
+        fold_results.append({
+            "fold": int(fold["fold"]), "train_end_date": fold["train_end_date"],
+            "eval_start_date": fold["eval_start_date"], "eval_end_date": fold["eval_end_date"],
+            **metrics,
+        })
     return {
+        **overall,
         "n_folds": len(fold_results),
-        "weighting_mode": weighting_mode,
-        "net_sharpe": round(float(np.mean(sharpes)), 6),
-        "net_sharpe_std": round(float(np.std(sharpes)), 6),
-        "gross_sharpe": round(float(np.mean(gross_sharpes)), 6),
-        "deflated_sharpe_ratio": stitched_dsr,
-        "rank_ic": round(float(np.mean(ics)), 6),
-        "icir": round(float(np.mean(icirs)), 6),
-        "annual_return": round(float(np.mean(ann_rets)), 6),
-        "annual_volatility": round(float(np.mean(ann_vols)), 6),
-        "total_return": round(float(stitched_total), 6),
-        "max_drawdown": round(float(stitched_mdd), 6),
-        "calmar": round(
-            float(np.mean(ann_rets) / stitched_mdd) if stitched_mdd > 1e-6 else float(np.mean(ann_rets) * 10.0),
-            6,
-        ),
-        "win_rate": round(float(np.mean(wins)), 6),
-        "market_beta": round(float(np.mean(betas)), 6),
-        "daily_turnover": round(float(np.mean(turns)), 6),
+        "net_sharpe_std": round(float(np.std([r["net_sharpe"] for r in fold_results])), 6),
         "per_fold": fold_results,
         "fitted_meta": fitted_meta,
-        "equity_curve": stitched_curve,
     }
+
+
+def _fold_sharpes(result: Mapping[str, Any]) -> dict[tuple, float]:
+    rows = result.get("per_fold")
+    if not isinstance(rows, list) or result.get("n_folds", len(rows)) != len(rows):
+        return {}
+    sharpes = {}
+    seen_ids = set()
+    previous_end = ""
+    for row in rows:
+        if not isinstance(row, Mapping):
+            return {}
+        fold = row.get("fold")
+        start, end = row.get("eval_start_date"), row.get("eval_end_date")
+        if (type(fold) is not int or fold in seen_ids or not isinstance(start, str)
+                or not isinstance(end, str) or not previous_end < start <= end):
+            return {}
+        try:
+            sharpe = float(row["net_sharpe"])
+        except (KeyError, TypeError, ValueError):
+            return {}
+        if not math.isfinite(sharpe):
+            return {}
+        sharpes[(fold, start, end)] = sharpe
+        seen_ids.add(fold)
+        previous_end = end
+    return sharpes
 
 
 def evaluate_quant_gate(
@@ -465,14 +466,11 @@ def evaluate_quant_gate(
     mdd_pass = float(candidate_result["max_drawdown"]) <= max_dd_limit
     turnover_pass = float(candidate_result["daily_turnover"]) <= max_turnover
 
-    base_folds = baseline_result.get("per_fold") or []
-    cand_folds = candidate_result.get("per_fold") or []
-    positive_folds = sum(
-        1
-        for bf, cf in zip(base_folds, cand_folds)
-        if float(cf["net_sharpe"]) > float(bf["net_sharpe"])
-    )
-    folds_pass = positive_folds >= min(min_pos_folds, len(cand_folds))
+    base_folds = _fold_sharpes(baseline_result)
+    cand_folds = _fold_sharpes(candidate_result)
+    aligned = bool(cand_folds) and base_folds.keys() == cand_folds.keys()
+    positive_folds = sum(cand_folds[k] > base_folds[k] for k in cand_folds) if aligned else 0
+    folds_pass = aligned and positive_folds >= max(1, min_pos_folds)
 
     checks = {
         "canary_pass": canary_pass if require_canary else True,

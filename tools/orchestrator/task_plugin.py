@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from tools.official_rows import load_development_rows
 from tools.orchestrator.constants import CycleError
 from tools.orchestrator.io_utils import load_json
 
@@ -121,13 +122,7 @@ class KuaiRandRankingAdapter(TaskAdapter):
     adapter_id = "kuairand_within_user_ranking"
 
     def load_development_splits(self, data_dir: Path) -> dict[str, list[Any]]:
-        starter_data = importlib.import_module("starter.data")
-        splits = starter_data.load(str(data_dir))
-        if not isinstance(splits, dict) or "train" not in splits or "valid" not in splits:
-            raise CycleError("starter.data.load must return train and valid splits")
-        if splits.get("test"):
-            raise CycleError("development dataset unexpectedly contained held-out test rows")
-        return {"train": list(splits["train"]), "valid": list(splits["valid"])}
+        return load_development_rows(data_dir)
 
     def evaluate_validation(
         self, valid_rows: Sequence[Any], scores: Sequence[float]

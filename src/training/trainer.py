@@ -27,6 +27,8 @@ def fit_pointwise(
     valid_features: np.ndarray,
     validation_metric: Callable[[np.ndarray], float],
     config: ResolvedTrainingConfig,
+    *,
+    check_budget: Callable[[], None] | None = None,
 ) -> TrainResult:
     """Train on train rows and select state only with a caller-supplied valid metric."""
     if len(train_features) != len(train_labels) or len(train_labels) == 0:
@@ -54,11 +56,20 @@ def fit_pointwise(
         for batch_number, start in enumerate(range(0, len(order), config.batch_size)):
             if config.max_batches is not None and batch_number >= config.max_batches:
                 break
+            if check_budget is not None:
+                check_budget()
             indexes = order[start : start + config.batch_size]
             losses.append(model.step(train_features[indexes], train_labels[indexes]))
         if not losses:
             raise RuntimeError("training produced no batches")
-        score = float(validation_metric(model.predict_scores(valid_features)))
+        if check_budget is not None:
+            check_budget()
+        scores = model.predict_scores(valid_features)
+        if check_budget is not None:
+            check_budget()
+        score = float(validation_metric(scores))
+        if check_budget is not None:
+            check_budget()
         if not np.isfinite(score):
             raise FloatingPointError("validation metric must be finite")
         train_losses.append(float(np.mean(losses)))

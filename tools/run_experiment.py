@@ -25,7 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.data import BASE_FEATURE_NAMES, encode_splits, validate_feature_selection
-from src.models import build_model, list_models
+from src.models import RankingModel, build_model, list_models
 from src.training import ResolvedTrainingConfig, compute_learning_rate, fit_pointwise
 from src.training.bpr import PairCoverage, build_same_user_pair_index, fit_bpr_epoch
 from src.training.infonce import fit_infonce_epoch
@@ -40,6 +40,7 @@ from tools.common import (
     stable_json_hash,
     write_json,
 )
+from tools.official_rows import load_development_rows
 from tools.preflight import inspect_data
 from tools.project_security import verify_protected_files
 from tools.validate_contract import (
@@ -621,11 +622,14 @@ def _check_deadline(deadline: float) -> None:
 
 
 def _train_pointwise(
-    model: FactorizationMachine, X_train: Any, y_train: Any, X_valid: Any,
+    model: RankingModel, X_train: Any, y_train: Any, X_valid: Any,
     metric: Callable[[Any], float], training: ResolvedTrainingConfig, deadline: float,
 ) -> tuple[list[dict[str, Any]], int, int, float, dict[str, Any]]:
     _check_deadline(deadline)
-    result = fit_pointwise(model, X_train, y_train, X_valid, metric, training)
+    result = fit_pointwise(
+        model, X_train, y_train, X_valid, metric, training,
+        check_budget=lambda: _check_deadline(deadline),
+    )
     _check_deadline(deadline)
     history = [
         {"epoch": index + 1, "train_loss": loss, "valid_primary": primary}
@@ -772,8 +776,16 @@ def _execute_bound_snapshot(
     spec: dict[str, Any], config: dict[str, Any], variant: str,
     data_dir: Path, output_dir: Path, seed: int, max_batches: int | None,
     mode: str, data_snapshot: DataSnapshot, synthetic_smoke: bool = False,
+    *, started_monotonic: float | None = None,
 ) -> dict[str, Any]:
-    started_monotonic = time.monotonic()
+    if started_monotonic is None:
+        started_monotonic = time.monotonic()
+    max_runtime_seconds = int(spec.get("max_runtime_seconds", 3600))
+    if not 1 <= max_runtime_seconds <= 3600:
+        raise ValidationError("max_runtime_seconds must be between 1 and 3600")
+    deadline = started_monotonic + max_runtime_seconds
+    _check_deadline(deadline)
+
     _assert_data_snapshot(data_dir, data_snapshot, "before preflight inspection")
     preflight = inspect_data(data_dir, "experiment", {"spec": spec, "config": config})
     _assert_data_snapshot(data_dir, data_snapshot, "during preflight inspection")
@@ -786,12 +798,8 @@ def _execute_bound_snapshot(
         starter_evaluate = importlib.import_module("starter.evaluate")
     except ImportError as exc:
         raise ValidationError("starter.data/evaluate are unavailable") from exc
-    splits = starter_data.load(str(data_dir))
+    splits = load_development_rows(data_dir)
     _assert_data_snapshot(data_dir, data_snapshot, "while loading the training snapshot")
-    if not isinstance(splits, dict) or "train" not in splits or "valid" not in splits:
-        raise ValidationError("starter.data.load must return train and valid splits")
-    if splits.get("test"):
-        raise ValidationError("development data unexpectedly produced non-empty held-out rows")
     if settings["feature_names"] is None:
         encoded, feature_dim = starter_data.encode(splits)
     else:
@@ -811,10 +819,7 @@ def _execute_bound_snapshot(
         patience=settings["patience"], max_batches=settings["max_batches"],
         lr_schedule=settings["lr_schedule"], min_lr_ratio=settings["min_lr_ratio"],
     )
-    max_runtime_seconds = int(spec.get("max_runtime_seconds", 3600))
-    if not 1 <= max_runtime_seconds <= 3600:
-        raise ValidationError("max_runtime_seconds must be between 1 and 3600")
-    deadline = time.monotonic() + max_runtime_seconds
+    _check_deadline(deadline)
 
     def valid_metrics(scores: Any) -> dict[str, Any]:
         ensure_aligned_lengths(scores, y_valid, users_valid)
@@ -878,6 +883,7 @@ def _execute_bound_snapshot(
         "wall_time_seconds": wall_time_seconds,
     })
     _assert_data_snapshot(data_dir, data_snapshot, "during execution")
+    _check_deadline(deadline)
     return {
         "experiment_id": spec["experiment_id"], "run_variant": variant,
         "objective": settings["objective"], "resolved_config": resolved_config,
@@ -899,6 +905,7 @@ def execute(
     expected_data_snapshot: DataSnapshot | None = None,
     synthetic_smoke: bool = False,
 ) -> dict[str, Any]:
+    started_monotonic = time.monotonic()
     if mode != "valid-only":
         raise ValidationError("run_experiment only permits valid-only mode")
     if max_batches is not None and max_batches <= 0:
@@ -936,7 +943,7 @@ def execute(
         )
         return _execute_bound_snapshot(
             spec, config, variant, snapshot_dir, output_dir, seed, max_batches,
-            mode, execution_snapshot, synthetic_smoke,
+            mode, execution_snapshot, synthetic_smoke, started_monotonic=started_monotonic,
         )
 
 

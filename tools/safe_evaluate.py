@@ -387,8 +387,7 @@ def main() -> int:
             snapshot_path,
             prediction_hash,
         ):
-            splits = load_splits(args.data_dir)
-            rows = splits[args.split]
+            rows = load_splits(args.data_dir, splits=(args.split,))[args.split]
             scores = validate_prediction_file(snapshot_path, rows)
             users, labels, scores = validate_evaluator_arrays(
                 [row[1] for row in rows],

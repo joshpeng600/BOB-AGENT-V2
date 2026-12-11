@@ -10,7 +10,10 @@ import sys
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback for unit imports
-    tomllib = None  # type: ignore[assignment]
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 from typing import Any, Iterable
 
 
@@ -246,7 +249,7 @@ def main() -> int:
 
     toml_paths = sorted((ROOT / ".codex").rglob("*.toml"))
     if toml_paths and tomllib is None:
-        failures.append(".codex/*.toml: Python 3.11+ tomllib is required to validate TOML files")
+        failures.append(".codex/*.toml: install tomli on Python < 3.11 to validate TOML files")
     for path in toml_paths if tomllib is not None else []:
         try:
             with path.open("rb") as handle:

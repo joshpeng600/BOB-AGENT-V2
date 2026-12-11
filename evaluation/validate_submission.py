@@ -29,7 +29,7 @@ def main() -> int:
             if args.approval is None:
                 raise SecurityError("Test validation requires --approval")
             verify_final_approval(args.approval)
-        rows = load_splits(args.data_dir)[args.split]
+        rows = load_splits(args.data_dir, splits=(args.split,))[args.split]
         scores = validate_prediction_file(args.prediction, rows)
     except (OSError, SecurityError, PredictionContractError, ValueError) as error:
         print(f"CHECK FAILED: {error}")

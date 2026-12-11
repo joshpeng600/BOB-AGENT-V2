@@ -13,7 +13,11 @@ inspect everything in an interactive **Control Tower Workbench**.
 | Domain / Task | Baseline | Verified Champion | Key Improvement | Anti-Leakage & Integrity |
 | :--- | :--- | :--- | :--- | :--- |
 | **RecSys Ranking** (`kuairand_within_user_ranking`) | Pointwise FM (`0.6015` valid primary) | `exp_001` Same-User BPR (`0.6039`, `exp_003` InfoNCE multi-seed ready) | `+0.0024` primary (`> ε=0.002`) | 7/7 `starter/` SHA-256 locked + causal rolling features |
-| **Quant Alpha** (`quant_cross_sectional_alpha`, 25 US ETFs, T+1, 10 bps) | `qexp_000` 20d Momentum (Net Sharpe `-2.095`, MDD `19.24%`, Turn `38.1%/d`) | `qexp_007` Inv-Vol Crash-Protected Walk-Forward Ridge (Net Sharpe **`+0.606`**, DSR `0.222`, Beta `+0.12`, MDD **`6.02%`**, Turn **`9.9%/d`**) | **`+2.701` OOS Net Sharpe**, MDD `-13.2%`, Turnover `-74%` | 2/2 Quant evaluator/canary SHA-256 locked + automated future-perturbation Canary (`qexp_003` leaky control auto-blocked) |
+| **Quant Alpha** (`quant_cross_sectional_alpha`, 25 US ETFs, T+1, 10 bps) | `qexp_000` 20d Momentum (Net Sharpe `-1.795`, MDD `19.61%`, Turn `37.8%/d`) | `qexp_007` Inv-Vol Crash-Protected Walk-Forward Ridge (Net Sharpe **`+0.423`**, DSR `0.192`, Beta `+0.09`, MDD **`6.02%`**, Turn **`9.5%/d`**) | **`+2.218` OOS Net Sharpe**, MDD `-13.6 pp`, Turnover `-75%` | 2/2 Quant evaluator/canary SHA-256 locked + automated future-perturbation Canary (`qexp_003` leaky control auto-blocked) |
+
+The rule campaign and 2×2 attribution use the continuous walk-forward evaluator at `7e55797`. The three-arm LLM benchmark retains its original evaluator. [Old and new results, input hashes and reproduction commands](reports/quant_evaluator_comparison.md).
+
+Open **实验复核** in Control Tower to review `exp_001` or `exp_002`. The same view is available in standalone HTML exports. Expand an evidence filename to inspect the evaluation or decision and use **导出复核记录** to save the comparison.
 
 ### V2 Platform Architecture
 
@@ -206,10 +210,10 @@ in `src/quant/` and `governance/quant_task_contract.json`) featuring:
   live LLM strategist (`src/quant/planner.py`) proposing structured JSON hypotheses with
   schema repair retries and token tracking;
 - **Verified Real-Market Results (25 US ETFs, 2018–2024, holdout `2024-07..2025-12` locked)**:
-  `qexp_007` (`inv_vol_crash_protected_ridge`) lifts 3-fold OOS Net Sharpe from `-2.095`
-  (`mom_20d` baseline) to **`+0.606`** (`ΔSharpe=+2.701`, `DSR=0.222`, `RankIC=+0.0282`,
-  `Beta=+0.118`), cuts Max Drawdown from `19.24%` to `6.02%` and daily turnover from
-  `38.1%` to `9.9%`, while automatically blocking a leaky control (`qexp_003`).
+  `qexp_007` (`inv_vol_crash_protected_ridge`) lifts 3-fold OOS Net Sharpe from `-1.795`
+  (`mom_20d` baseline) to **`+0.423`** (`ΔSharpe=+2.218`, `DSR=0.192`, `RankIC=+0.0262`,
+  `Beta=+0.087`), cuts Max Drawdown from `19.61%` to `6.02%` and daily turnover from
+  `37.8%` to `9.5%`, while automatically blocking a leaky control (`qexp_003`).
 
 ```bash
 # 1. Fetch 25 public US multi-asset ETF daily OHLCV CSVs into gitignored data/quant/
@@ -240,13 +244,13 @@ studies (`reports/`):
    - Separates **Prediction Signal (`S0` 20d Momentum vs `S1` 4-Factor Ridge)** from
      **Portfolio/Risk/Cost Control (`P0` Equal/Raw vs `P1` Inv-Vol + EMA-10 + Buffer-0.35)**
      under identical 3-fold Walk-Forward OOS folds and 10 bps cost (`reports/quant_attribution_2x2.json`):
-     - `S0 × P0`: Net Sharpe `-2.095` | Gross `-0.553` | RankIC `-0.0144` | MDD `19.24%` | Turn `38.1%`
-     - `S0 × P1`: Net Sharpe `-0.935` | Gross `-0.159` | RankIC `-0.0028` | MDD `9.54%` | Turn `17.6%`
-     - `S1 × P0`: Net Sharpe `-0.864` | Gross `+0.506` | RankIC `+0.0221` | MDD `8.50%` | Turn `29.6%`
-     - `S1 × P1`: Net Sharpe **`+0.606`** | Gross **`+1.118`** | RankIC **`+0.0282`** | MDD **`6.02%`** | Turn **`9.9%`**
-   - **Shapley Attribution**: **79.2%** of `RankIC` gain and **69.9%** of pre-cost `Gross Sharpe`
-     gain come from the **Prediction Signal** (`S1`), while **Net Sharpe (`+2.701`)** splits
-     **51.3% Signal (`+1.386`) + 48.7% Portfolio/Cost Control (`+1.315`)** with **`+0.310` synergy**.
+     - `S0 × P0`: Net Sharpe `-1.795` | Gross `-0.367` | RankIC `-0.0149` | MDD `19.61%` | Turn `37.8%`
+     - `S0 × P1`: Net Sharpe `-0.988` | Gross `-0.246` | RankIC `-0.0034` | MDD `9.79%` | Turn `17.2%`
+     - `S1 × P0`: Net Sharpe `-1.055` | Gross `+0.284` | RankIC `+0.0202` | MDD `9.18%` | Turn `29.3%`
+     - `S1 × P1`: Net Sharpe **`+0.423`** | Gross **`+0.906`** | RankIC **`+0.0262`** | MDD **`6.02%`** | Turn **`9.5%`**
+   - **Shapley Attribution**: **78.7%** of `RankIC` gain and **70.8%** of pre-cost `Gross Sharpe`
+     gain come from the **Prediction Signal** (`S1`), while **Net Sharpe (`+2.218`)** splits
+     **48.5% Signal (`+1.075`) + 51.5% Portfolio/Cost Control (`+1.143`)** with **`+0.672` synergy**.
 3. **3-Arm Agent Marginal Value Benchmark (`tools/agent_value_benchmark.py`, real 25 US ETFs)**:
    - Evaluates **Arm 1 (`Rule-Fixed`)** vs **Arm 2 (`LLM-OneShot`, writes all steps upfront)** vs
      **Arm 3 (`LLM-Adaptive`, sees intermediate OOS feedback)** on an **unseen 12-month Outer

@@ -34,7 +34,7 @@ from src.quant.data import (
 )
 from src.quant.evaluator import evaluate_walk_forward
 from src.quant.factors import build_strategy_signal
-from src.quant.integrity import verify_quant_protected_files
+from src.quant.integrity import quant_run_commit, verify_quant_protected_files
 
 
 SIGNALS: dict[str, dict[str, Any]] = {
@@ -204,6 +204,7 @@ def run_quant_attribution_2x2(
         "schema_version": 1,
         "study": "quant_2x2_signal_vs_portfolio_attribution",
         "generated_at_utc": _utc_now(),
+        "commit_sha": quant_run_commit(repo_root),
         "data_source": data_source,
         "data_hash": panel.data_hash,
         "maximum_development_date": panel.max_date_enforced,

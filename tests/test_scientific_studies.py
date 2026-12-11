@@ -63,6 +63,28 @@ class ScientificStudiesTests(unittest.TestCase):
             reconstructed = dec["signal_shapley_contribution"] + dec["portfolio_shapley_contribution"]
             self.assertAlmostEqual(reconstructed, dec["total_delta"], places=4)
 
+    def test_archived_rule_replay_and_attribution_share_inputs_and_endpoints(self):
+        reports = REPO_ROOT / "reports"
+        campaign = json.loads((reports / "quant_campaign_summary.json").read_text())
+        study = json.loads((reports / "quant_attribution_2x2.json").read_text())
+        for key in ("data_hash", "commit_sha", "maximum_development_date", "transaction_cost_bps",
+                    "protected_quant_files", "test_access"):
+            self.assertEqual(campaign[key], study[key], key)
+        self.assertEqual(campaign["planner_mode"], "rule")
+        self.assertFalse(study["test_access"])
+        self.assertEqual(len(campaign["experiments"]), 8)
+        blocked = [r for r in campaign["experiments"] if not r["canary_passed"]]
+        self.assertEqual([r["experiment_id"] for r in blocked], ["qexp_003"])
+        self.assertIsNone(blocked[0]["net_sharpe"])
+        for key, cell in (("baseline", "S0_P0"), ("champion", "S1_P1")):
+            self.assertEqual(campaign[key]["net_sharpe"], study["cells"][cell]["net_sharpe"])
+            days = sum(f["eval_days"] for f in campaign["folds"]) - 1
+            self.assertEqual(len(campaign[key]["equity_curve"]), days)
+            self.assertEqual(sum(f["n_days"] for f in study["cells"][cell]["per_fold"]), days)
+        net = study["attribution"]["net_sharpe"]
+        self.assertAlmostEqual(net["signal_shapley_contribution"] + net["portfolio_shapley_contribution"],
+                               campaign["champion"]["net_sharpe_vs_baseline"], places=5)
+
     def test_study3_oneshot_planner_and_3arm_agent_value_benchmark(self):
         calls = {"n": 0}
         baseline_rec = {

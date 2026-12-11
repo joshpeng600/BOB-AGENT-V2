@@ -141,6 +141,24 @@
     padding: 12px; font-family: var(--mono); font-size: 12px; color: #bae6fd;
     overflow-x: auto; max-height: 260px; white-space: pre-wrap; margin: 10px 0 0;
   }
+  .tower-nav, .case-nav { display:flex; flex-wrap:wrap; gap:18px; align-items:center; }
+  .tower-nav { padding:14px 0; border-bottom:1px solid var(--border); }
+  .tower-nav a, .case-nav a, .review-link { color:var(--accent); text-underline-offset:4px; }
+  .tower-nav a[aria-current], .case-nav a[aria-current] { color:var(--text); font-weight:700; }
+  .case-nav { margin:18px 0; }
+  .case-nav a { padding:6px 12px; border:1px solid var(--border); border-radius:6px; }
+  #review-view { max-width:980px; margin:24px auto; }
+  #review-view h2 { font-size:23px; margin:0; }
+  #review-view h3 { margin:0 0 12px; font-size:16px; }
+  #review-view details { border-top:1px solid var(--border); padding:10px 0; overflow-wrap:anywhere; }
+  #review-view summary { cursor:pointer; color:var(--accent); }
+  .review-meta { color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+  .review-metric td, .review-metric th { font-variant-numeric:tabular-nums; }
+  .review-metric th:not(:first-child), .review-metric td:not(:first-child) { text-align:right; }
+  @media (max-width:560px) {
+    #review-view .card { padding:12px; }
+    .review-metric td, .review-metric th { padding:8px 3px; font-size:12px; }
+  }
 </style>
 </head>
 <body>
@@ -153,6 +171,16 @@
     <div class="badges" id="header-badges"></div>
   </header>
 
+  <nav class="tower-nav" aria-label="Control Tower">
+    <a href="#overview" id="nav-overview">Overview</a>
+    <a href="#review/exp_001" id="nav-review" lang="zh-CN">实验复核</a>
+  </nav>
+  <main id="review-view" lang="zh-CN" hidden>
+    <h2>实验复核</h2>
+    <nav class="case-nav" id="case-nav" aria-label="实验选择"></nav>
+    <div id="case-body"></div>
+  </main>
+  <main id="overview-view">
   <section class="kpi-grid" id="kpi-grid"></section>
 
   <div class="grid-2">
@@ -250,6 +278,7 @@
       <h2>BOB-Quant: Anti-Leakage Cross-Sectional Alpha Research</h2>
       <span class="hint" id="quant-subtitle"></span>
     </div>
+    <div id="quant-provenance" class="review-meta"></div>
     <div class="kpi-grid" id="quant-kpis" style="margin-bottom:14px;"></div>
     <div class="grid-2" style="margin-bottom:14px;">
       <div>
@@ -401,6 +430,7 @@
       <pre class="code-out" id="ql-output">Pick a strategy (or select single_factor + leaky_future_return to watch Role E Canary block look-ahead bias live). Works in --serve mode.</pre>
     </div>
   </section>
+  </main>
 </div>
 
 <script>
@@ -573,7 +603,9 @@ function renderExperiments() {
     const dCls = d != null ? (Number(d) > 0 ? "delta-pos" : "delta-neg") : "";
     return `
       <tr>
-        <td class="mono"><strong>${esc(e.experiment_id)}</strong></td>
+        <td class="mono">${Object.hasOwn(DATA.reviews || {}, e.experiment_id)
+          ? `<a class="review-link" href="#review/${encodeURIComponent(e.experiment_id)}">${esc(e.experiment_id)}</a>`
+          : esc(e.experiment_id)}</td>
         <td><span class="pill ${cls}">${esc(dec)}</span></td>
         <td>
           <div class="mono" style="font-size:12px; color:#bae6fd;">${esc(e.code_change || "—")}</div>
@@ -864,6 +896,17 @@ function renderQuant() {
   document.getElementById("quant-subtitle").textContent =
     `${s.data_source || "quant"} · T+${s.execution_lag_days || 1} · ${s.transaction_cost_bps || 10} bps · Protected=${qp.verified_count || 0}/${qp.total_count || 2} · Canary Blocked=${s.canary_blocked_count || 0} · Manual=${s.manual_interventions || 0} · TEST_ACCESS=FALSE`;
 
+  const provenance = document.getElementById("quant-provenance");
+  provenance.textContent = "Run commit " + (s.commit_sha || "unknown") + " ";
+  if (q.evaluator_comparison) {
+    const link = document.createElement("a");
+    link.className = "review-link";
+    link.textContent = "下载新旧评估器复算对照";
+    link.download = "quant_evaluator_comparison.md";
+    link.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(q.evaluator_comparison);
+    provenance.append(link);
+  }
+
   const delta = Number(champ.net_sharpe_vs_baseline || 0);
   document.getElementById("quant-kpis").innerHTML = [
     {
@@ -964,6 +1007,70 @@ function renderQuant() {
   }).join("");
 }
 
+function renderReviewRoute() {
+  const inReview = location.hash.startsWith("#review/");
+  document.getElementById("overview-view").hidden = inReview;
+  document.getElementById("review-view").hidden = !inReview;
+  for (const [id, active] of [["nav-review", inReview], ["nav-overview", !inReview]]) {
+    const link = document.getElementById(id);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (!inReview) return;
+  const id = location.hash.slice("#review/".length);
+  const reviews = DATA.reviews || {};
+  document.getElementById("case-nav").innerHTML = Object.keys(reviews).map(key =>
+    `<a href="#review/${encodeURIComponent(key)}" ${key === id ? 'aria-current="page"' : ''}>${esc(key)}</a>`
+  ).join("");
+  const body = document.getElementById("case-body");
+  const r = Object.hasOwn(reviews, id) ? reviews[id] : null;
+  if (!r || r.error) {
+    body.textContent = "复核证据不可用。" + (r ? r.error : "请选择已收录的实验。");
+    return;
+  }
+  const kept = r.decision === "KEEP";
+  const signed = v => (v > 0 ? "+" : "") + fmtNum(v, 6);
+  const metricRow = (key, label) => `<tr><th scope="row">${esc(label)}</th>
+    <td>${fmtNum(r.baseline[key],6)}</td><td>${fmtNum(r.candidate[key],6)}</td>
+    <td>${signed(r.candidate[key] - r.baseline[key])}</td></tr>`;
+  const a = r.baseline_config, b = r.candidate_config;
+  const settings = (key, empty = "—") => [a[key] ?? empty, b[key] ?? empty].map(esc).join(" → ");
+  body.innerHTML = `
+    <section class="card">
+      <div class="card-head"><h3>${esc(id)} · ${kept ? "接受候选" : "拒绝候选"}</h3>
+        <span class="badge ${kept ? "ok" : "warn"}">${esc(r.decision)}</span></div>
+      <p>${id === "exp_001" ? "同一 FM 从逐条预测长观看，改为学习同一用户内的正负样本排序。"
+        : "保持 BPR 目标，每个正样本的同用户负样本数从 1 增至 2。"}<br><code class="review-meta">${esc(r.change)}</code></p>
+      <p>验证集主指标变化 <strong>${signed(r.delta)}</strong>，${r.delta > r.minimum_gain ? "超过" : "未超过"}预设增益门槛
+        ${fmtNum(r.minimum_gain,6)}。候选主指标 ${fmtNum(r.candidate.primary,6)}
+        ${r.candidate.primary > r.absolute_floor ? "超过" : "未超过"}绝对门槛 ${fmtNum(r.absolute_floor,6)}。
+        A 最终${kept ? "接受候选" : "拒绝候选"}，验证集冠军为 <strong>${esc(r.champion)}</strong>。</p>
+      <table class="review-metric"><thead><tr><th>验证指标</th><th>基线</th><th>候选</th><th>变化</th></tr></thead>
+        <tbody>${metricRow("GAUC","GAUC")}${metricRow("nDCG@5","nDCG@5")}${metricRow("primary","两项均值")}</tbody></table>
+      <p class="review-meta">同一验证集 · ${esc(r.candidate.rows)} 条记录 · ${esc(r.candidate.users)} 名用户 · seed ${esc(r.seed)}<br>
+      E 独立评估记录　<code>${esc(r.evaluation_status)}</code></p>
+      ${id === "exp_001" ? "<p>流程披露：两次训练及预测哈希冻结后，协调会话查看了已隔离的 PR #25 指标。独立评估由另一会话完成，A 在记录此事后接受了本次结果。</p>" : ""}
+    </section>
+    <section class="card"><h3>配置与版本</h3>
+      <p>目标函数　${settings("objective")}<br>每个正例的负样本数　${settings("negatives_per_positive","不适用")}
+      <br>批大小　${settings("batch_size")} · 最大轮数　${settings("epochs")}</p>
+      <div class="review-meta">训练提交　<code>${esc(r.run_commit)}</code><br>
+      评估提交　<code>${esc(r.evaluation_commit)}</code><br>数据 SHA-256　<code>${esc(r.data_hash)}</code></div>
+    </section>
+    <section class="card"><div class="card-head"><h3>原始证据</h3><button class="btn" id="export-case">导出复核记录</button></div>
+      ${Object.entries(r.sources).map(([path, text]) => `<details><summary>${esc(path)}</summary>
+        <pre class="code-out">${esc(text)}</pre></details>`).join("")}
+    </section>`;
+  document.getElementById("export-case").onclick = () => {
+    const link = document.createElement("a");
+    link.download = id + "-review.json";
+    link.href = "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(r,null,2));
+    link.click();
+  };
+}
+
+window.addEventListener("hashchange", renderReviewRoute);
+
 function renderAll() {
   renderHeader();
   renderKpis();
@@ -974,6 +1081,7 @@ function renderAll() {
   renderProtected();
   renderAudit();
   renderPlatform();
+  renderReviewRoute();
 }
 
 async function refreshLive() {

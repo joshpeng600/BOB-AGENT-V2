@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -40,7 +39,7 @@ from src.quant.data import (
 )
 from src.quant.evaluator import evaluate_quant_gate, evaluate_walk_forward
 from src.quant.factors import build_strategy_signal
-from src.quant.integrity import verify_quant_protected_files
+from src.quant.integrity import quant_run_commit, verify_quant_protected_files
 from src.quant.planner import LLMQuantStrategist
 
 
@@ -139,23 +138,6 @@ DEFAULT_RESEARCH_PLAN: tuple[dict[str, Any], ...] = (
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _git_head(repo_root: Path) -> str:
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        sha = res.stdout.strip()
-        if len(sha) == 40:
-            return sha
-    except (OSError, subprocess.CalledProcessError):
-        pass
-    return "0" * 40
 
 
 def run_train_eda(panel: MarketPanel, train_end_idx: int) -> dict[str, Any]:
@@ -275,7 +257,7 @@ def run_quant_campaign(
     top_q = float(contract.get("top_quantile", 0.25))
     market_neutral = bool(contract.get("market_neutral", True))
     gate_cfg = dict(contract.get("acceptance_gate", {}))
-    head_sha = _git_head(repo_root)
+    head_sha = quant_run_commit(repo_root)
 
     active_strategist = strategist
     if planner_mode == "llm" and active_strategist is None:

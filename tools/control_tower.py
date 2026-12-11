@@ -23,6 +23,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.env_readiness import collect_env_readiness
+from tools.experiment_review import load_experiment_reviews
 
 from tools.orchestrator.artifact_store import artifact_stores_status
 from tools.orchestrator.backends import agent_backends_status
@@ -523,6 +524,9 @@ def _load_quant_overview(repo: Path) -> dict[str, Any]:
         "available_factors": available_factors,
         "test_access": False,
     }
+    comparison = repo / "reports" / "quant_evaluator_comparison.md"
+    if comparison.is_file() and comparison.resolve().is_relative_to(repo.resolve()):
+        out["evaluator_comparison"] = comparison.read_text(encoding="utf-8")
     if contract_path.is_file():
         try:
             out["contract"] = load_json(contract_path)
@@ -649,6 +653,7 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
         },
         "protected_files": protected,
         "experiments": experiments,
+        "reviews": load_experiment_reviews(repo, history),
         "quant": _load_quant_overview(repo),
         "interventions": interventions,
         "telemetry": telemetry,

@@ -91,13 +91,13 @@ class CoverageAnalysisTests(unittest.TestCase):
         rows = ablation_rows(partial)
         self.assertEqual([r["exclusion"] for r in rows], ["unequal_calls", "failed", ""])
         summaries = {r["mechanism"]: r for r in summarize_contrasts(rows) if r["window_id"] == "all"}
-        self.assertEqual(summaries["feedback"]["on_minus_off"], 0)
+        self.assertEqual(summaries["feedback"]["on_minus_off"], self.after["causal_contrasts"][study.FEEDBACK])
         for feature in ("dedup", "structured"):
             self.assertIsNone(summaries[feature]["on_minus_off"])
             self.assertGreater(summaries[feature]["off_tokens"], 0)
 
     def test_window_weighting_and_signal_diagnostic(self):
-        rows = ablation_rows(self.after)
+        rows = [dict(r, on_minus_off=0) for r in ablation_rows(self.after)]
         more = [dict(r, seed=18) for r in rows] + [dict(r, window_id="B", on_minus_off=2) for r in rows]
         for r in summarize_contrasts(rows + more):
             if r["window_id"] == "all":

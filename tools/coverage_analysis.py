@@ -76,9 +76,9 @@ def check_arm(arm, run, limits):
         seen.add(identity)
         if not isinstance(item["hypothesis"], str) or not item["hypothesis"].strip():
             raise ValueError("Missing proposal hypothesis")
-        target = feedback_target(iterations[:step]) if policy.feedback else None
+        target = feedback_target(iterations[:step], policy.dedup) if policy.feedback else None
         expected = assess_target(target, iterations[step-1]["strategy"], strategy, item["metrics"]) if target else None
-        if expected != item.get("feedback_test"):
+        if expected != item.get("feedback_test") or (expected and not expected["followed"]):
             raise ValueError("Feedback trace disagrees with the inner results")
 
 

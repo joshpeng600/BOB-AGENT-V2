@@ -61,10 +61,12 @@ class CoverageTests(unittest.TestCase):
 
     def test_obeying_action_is_different_from_improving_the_target(self):
         target = feedback_target([BASE, LAST])
-        result = assess_target(target, LAST["strategy"], BASE["strategy"], {"rank_ic": -0.99})
+        blend = dict(kind="weighted_blend", weights={"low_vol_20d": 1, "mom_20d": 1})
+        result = assess_target(target, LAST["strategy"], blend, {"rank_ic": -0.99})
         self.assertTrue(result["followed"])
         self.assertFalse(result["improved"])
-        result = assess_target(target, LAST["strategy"], LAST["strategy"], None)
+        blend["weights"]["rev_5d"] = 1
+        result = assess_target(target, LAST["strategy"], blend, None)
         self.assertIsNone(result["improved"])
         self.assertFalse(result["followed"])
         high = dict(LAST, failed_checks=["turnover_pass"])
@@ -72,6 +74,39 @@ class CoverageTests(unittest.TestCase):
         result = assess_target(target, high["strategy"], dict(high["strategy"], ema_span=10), {"daily_turnover": 0.2})
         self.assertTrue(result["followed"] and result["improved"])
         self.assertEqual(feedback_target([BASE, dict(LAST, failed_checks=[], decision="KEEP")])["action"], "retain_signal")
+
+    def test_feasible_rotation_when_no_disjoint_blend_or_ridge_exists(self):
+        # Ten used factors leave just one fresh factor. Ridge needs at least two.
+        names = study.CAUSAL_FACTOR_CATALOG
+        wide = dict(LAST, strategy={"kind": "weighted_blend", "weights": {f: 1 for f in names[:-1]}})
+        history = [BASE, LAST, wide]
+        focus = feedback_target(history)
+        self.assertEqual(focus["overlap"]["walk_forward_ridge"], [1, 1])
+        for dedup in (True, False):
+            constraint = {"format": FORMAT, "prior": [r["strategy"] for r in history], "batch_size": 0,
+                          "coverage": {"dedup": dedup, "focus": focus}}
+            for choose in (lambda x: x[0], lambda x: x[-1]):
+                doc = parse_structured(decode(proposal_grammar(constraint), choose), 0)
+                self.assertIn(names[-1], doc["strategy"]["factors"])
+                self.assertEqual(len(doc["strategy"]["factors"]), 2)
+                self.assertTrue(assess_target(focus, wide["strategy"], doc["strategy"], None)["followed"])
+
+    def test_rollout_covers_every_slot_with_feasible_instructions(self):
+        for seed in range(12):
+            history = [BASE]
+            rng = random.Random(seed)
+            for i in range(7):
+                focus = feedback_target(history)
+                constraint = {"format": FORMAT, "prior": [r["strategy"] for r in history], "batch_size": 0,
+                              "coverage": {"dedup": True, "focus": focus}}
+                doc = parse_structured(decode(proposal_grammar(constraint), rng.choice), 0)
+                item = validate_quant_proposal(doc, experiment_id=f"qexp_{i+1:03d}")
+                if focus:
+                    event = assess_target(focus, history[-1]["strategy"], item["strategy"], BASE["metrics"])
+                    self.assertTrue(event["followed"])
+                checks = rng.choice([[], ["rank_ic_pass"], ["max_drawdown_pass"], ["turnover_pass"]])
+                history.append(dict(item, metrics=BASE["metrics"], failed_checks=checks,
+                                    decision="REJECT" if checks else "KEEP"))
 
     def test_mask_reserves_new_signal_sets_under_repeated_and_random_preferences(self):
         constraint = {"format": FORMAT, "prior": [BASE["strategy"]], "batch_size": 7, "coverage": {"dedup": True}}
@@ -125,7 +160,8 @@ class CoverageTests(unittest.TestCase):
                                                          rounds=1, protocol_path=path, persist_outputs=False)
         self.assertEqual(report["ablation_status"], "completed")
         self.assertEqual(report["protocol"]["search_design"], design())
-        self.assertEqual(build_tables(report)[0][0]["paired_sharpe_delta"], 0)
+        self.assertEqual(build_tables(report)[0][0]["paired_sharpe_delta"],
+                         study.paired_deltas(report["per_round"][0])[study.FEEDBACK])
         row = report["per_round"][0]
         for arm in (*study.ARMS[1:], *EXTRA_ARMS):
             iterations = row[arm]["iterations"]

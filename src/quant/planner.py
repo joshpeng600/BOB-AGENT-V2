@@ -16,14 +16,12 @@ from typing import Any, Callable, Mapping, Sequence
 from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.factors import REGISTERED_FACTORS
 from src.quant.proposal_format import FORMAT, parse_structured, strategy_key
-from src.quant.search_policy import SCHEDULE, SearchPolicy, search_prompt, signature
+from src.quant.search_policy import FACTOR_NAMES, SCHEDULE, SearchPolicy, assess_target, feedback_target, search_prompt, signature
 from tools.orchestrator.backends import get_agent_backend
 from tools.orchestrator.constants import CycleError
 
 
-CAUSAL_FACTOR_CATALOG: tuple[str, ...] = tuple(
-    sorted(name for name in REGISTERED_FACTORS if name != "leaky_future_return")
-)
+CAUSAL_FACTOR_CATALOG = FACTOR_NAMES
 SUPPORTED_STRATEGY_KINDS = ("single_factor", "weighted_blend", "walk_forward_ridge")
 
 
@@ -377,6 +375,7 @@ class LLMQuantStrategist:
         prior_strategies: list,
         batch_size: int = 0,
         policy: SearchPolicy | None = None,
+        focus: dict | None = None,
     ) -> tuple[Any, dict[str, Any]]:
         """Record usage at the call boundary, including responses discarded during repair."""
         constraint = None
@@ -385,7 +384,7 @@ class LLMQuantStrategist:
                 raise ValueError("Structured proposals require the constrained HTTP adapter")
             constraint = {"format": FORMAT, "batch_size": batch_size, "prior": prior_strategies}
             if policy:
-                constraint["coverage"] = {"dedup": policy.dedup}
+                constraint["coverage"] = {"dedup": policy.dedup, "focus": focus}
         errors: list[str] = []
         first_call = len(self.call_log)
         for attempt in range(1, self.max_retries + 2):
@@ -565,6 +564,7 @@ class CoveragePlanner(LLMOneShotPlanner):
         offset = len(prior) - 1
         if offset < 0 or offset + (batch_size or 1) > len(SCHEDULE):
             raise ValueError("Outside the family schedule")
+        focus = feedback_target(history, self.policy.dedup) if self.policy.feedback else None
 
         def validate(doc):
             entries = doc["proposals"] if batch_size else [doc]
@@ -575,6 +575,8 @@ class CoveragePlanner(LLMOneShotPlanner):
                 key = signature(item["strategy"])
                 if SCHEDULE[index] not in ("any", key[0]):
                     raise ProposalValidationError(f"Expected {SCHEDULE[index]} for slot {index+1}")
+                if focus and not assess_target(focus, prior[-1], item["strategy"], None)["followed"]:
+                    raise ProposalValidationError("Proposal violates the previous inner gate response constraint")
                 if self.policy.dedup and key in seen:
                     raise ProposalValidationError(f"Repeated factor set for {key[0]}: {sorted(key[1])}")
                 seen.add(key)
@@ -583,7 +585,7 @@ class CoveragePlanner(LLMOneShotPlanner):
 
         return self._generate(
             target, lambda err: search_prompt(self.policy, history, eda, CAUSAL_FACTOR_CATALOG, batch_size, err),
-            validate, "llm_oneshot" if batch_size else "llm", prior, batch_size, policy=self.policy,
+            validate, "llm_oneshot" if batch_size else "llm", prior, batch_size, policy=self.policy, focus=focus,
         )
 
     def propose(self, *, eda, history, experiment_id):

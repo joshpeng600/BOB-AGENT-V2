@@ -133,7 +133,7 @@ def _run_arm_search(
             target = None
             if arm in ("llm_adaptive", "llm_no_feedback", *EXTRA_ARMS):
                 if isinstance(planner, CoveragePlanner) and planner.policy.feedback:
-                    target = feedback_target(records)
+                    target = feedback_target(records, planner.policy.dedup)
                 item, _ = planner.propose(
                     eda=eda, history=_planner_history(arm, records), experiment_id=f"qexp_{step:03d}",
                 )
@@ -206,7 +206,7 @@ def _score_selection(result: dict, panel: MarketPanel, folds: list, evaluation: 
     result["wall_time_seconds"] = round(result["wall_time_seconds"] + time.monotonic() - start, 4)
 
 
-def _build_mock_invokers(round_idx: int, n_proposals: int = 7, *, diverse=False) -> tuple[Any, Any]:
+def _build_mock_invokers(round_idx: int, n_proposals: int = 7) -> tuple[Any, Any]:
     """Identically seeded sequential fixtures deliberately ignore feedback in both arms."""
     oneshot_proposals = [
         {
@@ -294,17 +294,7 @@ def _build_mock_invokers(round_idx: int, n_proposals: int = 7, *, diverse=False)
         return json.dumps({"proposals": oneshot_proposals[:n_proposals]}), {"input_tokens": 420, "output_tokens": 380, "total_tokens": 800}
 
     # A different permutation per seed, never a pre-programmed advantage for feedback.
-    if diverse:
-        blend, ridge = oneshot_proposals[6], adaptive_sequence[2]
-        oneshot_proposals = [
-            oneshot_proposals[0], blend, ridge, oneshot_proposals[1],
-            dict(blend, strategy=dict(blend["strategy"], weights={"mom_120d": 0.5, "rev_5d": 0.5})),
-            dict(ridge, strategy=dict(ridge["strategy"], factors=["mom_120d", "low_vol_20d"])),
-            oneshot_proposals[2],
-        ]
-        adaptive_sequence = list(oneshot_proposals)
-    else:
-        np.random.default_rng(round_idx).shuffle(adaptive_sequence)
+    np.random.default_rng(round_idx).shuffle(adaptive_sequence)
     step_counter = {"i": 0}
 
     def _adaptive_invoker(_prompt: str) -> tuple[str, dict[str, int]]:
@@ -315,13 +305,46 @@ def _build_mock_invokers(round_idx: int, n_proposals: int = 7, *, diverse=False)
     return _oneshot_invoker, _adaptive_invoker
 
 
+def _mock_coverage(prompt):
+    """Offline fixture following the same family and feedback rules, never used by HTTP."""
+    from tools.quant_decoder import TEXT, proposal_grammar
+
+    def line(prefix):
+        return next((s[len(prefix):] for s in prompt.splitlines() if s.startswith(prefix)), None)
+
+    entries = json.loads(line("Previous experiments: "))
+    batch = line('Return {"proposals":[...]} in this exact order: ')
+    focus = line("Next falsifiable objective relative to the last inner result: ")
+    generator = proposal_grammar({
+        "format": FORMAT, "prior": [r["strategy"] for r in entries],
+        "batch_size": len(json.loads(batch)) if batch else 0,
+        "coverage": {"dedup": "Within each kind use a new" in prompt, "focus": json.loads(focus) if focus else None},
+    })
+    pieces = []
+    options = next(generator)
+    while True:
+        if options is TEXT:
+            part = 'test"'
+        else:
+            part = next((end for end in ("}", "]", ",") if end in options), options[0])
+        pieces.append(part)
+        try:
+            options = generator.send(part)
+        except StopIteration:
+            break
+    return "".join(pieces), {"input_tokens": 450, "output_tokens": 110, "total_tokens": 560}
+
+
 def _make_planner(arm: str, root: Path, protocol: dict, seed: int) -> LLMQuantStrategist:
     limits = protocol["budget"]
     invoker = None
     diverse = "search_design" in protocol
     if protocol["backend"] == "mock_llm":
-        one, sequential = _build_mock_invokers(seed, limits["experiments"] - 1, diverse=diverse)
-        invoker = one if arm == "llm_oneshot" else sequential
+        if diverse:
+            invoker = _mock_coverage
+        else:
+            one, sequential = _build_mock_invokers(seed, limits["experiments"] - 1)
+            invoker = one if arm == "llm_oneshot" else sequential
     cls = LLMOneShotPlanner if arm == "llm_oneshot" else LLMQuantStrategist
     kwargs = dict(
         backend_name=protocol["backend"], repo_root=root, invoker=invoker,

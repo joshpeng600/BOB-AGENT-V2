@@ -29,6 +29,7 @@ from src.quant.data import (
 from src.quant.evaluator import evaluate_quant_gate, evaluate_walk_forward
 from src.quant.factors import build_strategy_signal
 from src.quant.integrity import quant_run_commit, verify_quant_protected_files
+from src.quant.proposal_format import FORMAT
 from src.quant.planner import (
     CAUSAL_FACTOR_CATALOG, SUPPORTED_STRATEGY_KINDS, LLMOneShotPlanner, LLMQuantStrategist,
     PlannerBudgetError, PlannerLimits, ProposalValidationError,
@@ -303,6 +304,7 @@ def _make_planner(arm: str, root: Path, protocol: dict, seed: int) -> LLMQuantSt
     cls = LLMOneShotPlanner if arm == "llm_oneshot" else LLMQuantStrategist
     return cls(
         backend_name=protocol["backend"], repo_root=root, invoker=invoker,
+        structured=protocol.get("proposal_format") == FORMAT,
         model=protocol["model"], seed=seed, max_retries=limits["max_retries"],
         limits=PlannerLimits(limits["max_calls"], limits["max_total_tokens"], limits["max_output_tokens"]),
     )
@@ -436,6 +438,7 @@ def run_agent_value_benchmark(
     budget: int | None = None,
     backend_name: str = "http_api",
     mock_llm: bool = False,
+    structured: bool = False,
     persist_outputs: bool = True,
     protocol_path: Path | None = None,
     expected_protocol_sha256: str | None = None,
@@ -474,6 +477,12 @@ def run_agent_value_benchmark(
         candidate_space={"factors": list(CAUSAL_FACTOR_CATALOG), "kinds": list(SUPPORTED_STRATEGY_KINDS)},
         arms=list(ARMS), fixed_plan_sha256=protocol_hash({"plan": DEFAULT_RESEARCH_PLAN}),
     )
+    if "proposal_format" in protocol:
+        raise ValueError("Use --structured to select the proposal format")
+    if structured:
+        if backend not in ("http_api", "mock_llm"):
+            raise ValueError("Structured decoding needs the constrained HTTP adapter or a mock")
+        protocol["proposal_format"] = FORMAT
     digest = protocol_hash(protocol)
     if expected_protocol_sha256 is not None and digest != expected_protocol_sha256:
         raise ValueError("Effective protocol SHA-256 mismatch before search")
@@ -517,6 +526,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rounds", type=int)
     parser.add_argument("--budget", type=int)
     parser.add_argument("--agent-backend", default="http_api")
+    parser.add_argument("--structured", action="store_true", help="Use quant-json-v1 with local constrained decoding")
     parser.add_argument("--mock-llm", action="store_true", help="Use deterministic offline responses")
     parser.add_argument("--output-dir", type=Path, help="Parent directory for a new report and results CSV")
     parser.add_argument("--no-persist", action="store_true")
@@ -525,6 +535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_agent_value_benchmark(
             Path(__file__).resolve().parents[1], data_dir=args.data_dir, synthetic=args.synthetic,
             rounds=args.rounds, budget=args.budget, backend_name=args.agent_backend, mock_llm=args.mock_llm,
+            structured=args.structured,
             protocol_path=args.protocol, expected_protocol_sha256=args.expect_protocol_sha256,
             output_dir=args.output_dir, persist_outputs=not args.no_persist,
         )

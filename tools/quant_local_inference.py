@@ -5,9 +5,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.quant.proposal_format import FORMAT
+from tools.quant_decoder import QuantDecoder
 
 MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit@4f83f8f146fdf28b512a06562b671d7af4fab457"
 MODEL_FILES = {
@@ -44,6 +51,7 @@ def serve(model_dir: Path, port: int) -> None:
     from mlx_lm.sample_utils import make_sampler
 
     model, tokenizer = load(str(model_dir.resolve()))
+    decoder = QuantDecoder(tokenizer)
 
     def respond(request: dict) -> dict:
         if request["model"] != MODEL or not 1 <= request["max_tokens"] <= 2048:
@@ -54,10 +62,12 @@ def serve(model_dir: Path, port: int) -> None:
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         tokens = tokenizer.encode(prompt, add_special_tokens=False)
         mx.random.seed(request["seed"])
+        constraint = request.get("bob_quant")
+        processors = [decoder.processor(constraint)] if constraint is not None else None
         chunks = []
         for response in stream_generate(
             model, tokenizer, prompt=tokens, max_tokens=request["max_tokens"],
-            sampler=make_sampler(temp=request["temperature"]),
+            sampler=make_sampler(temp=request["temperature"]), logits_processors=processors,
         ):
             chunks.append(response.text)
         usage = {
@@ -65,7 +75,10 @@ def serve(model_dir: Path, port: int) -> None:
             "completion_tokens": response.generation_tokens,
             "total_tokens": response.prompt_tokens + response.generation_tokens,
         }
-        return {"choices": [{"message": {"role": "assistant", "content": "".join(chunks)}}], "usage": usage}
+        result = {"choices": [{"message": {"role": "assistant", "content": "".join(chunks)}}], "usage": usage}
+        if processors:
+            result["proposal_format"] = FORMAT
+        return result
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):

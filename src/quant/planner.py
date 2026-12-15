@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.factors import REGISTERED_FACTORS
+from src.quant.proposal_format import FORMAT, parse_structured, strategy_key
 from tools.orchestrator.backends import get_agent_backend
 from tools.orchestrator.constants import CycleError
 
@@ -224,6 +225,7 @@ class LLMQuantStrategist:
         limits: PlannerLimits | None = None,
         seed: int | None = None,
         model: str | None = None,
+        structured: bool = False,
     ) -> None:
         self.backend_name = backend_name
         self.repo_root = (repo_root or Path.cwd()).resolve()
@@ -232,13 +234,14 @@ class LLMQuantStrategist:
         self.limits = limits
         self.seed = seed
         self.model = model
+        self.structured = structured
         self.call_log: list[dict[str, Any]] = []
 
     @property
     def tokens_used(self) -> int:
         return sum(row["total_tokens"] for row in self.call_log)
 
-    def _invoke_http_api(self, prompt: str) -> tuple[str, dict[str, int]]:
+    def _invoke_http_api(self, prompt: str, constraint: dict | None = None) -> tuple[str, dict[str, int]]:
         api_key = (
             os.environ.get("BOB_AGENT_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
         ).strip()
@@ -260,6 +263,7 @@ class LLMQuantStrategist:
         body = json.dumps(
             {
                 "model": model,
+                **({"bob_quant": constraint} if constraint else {}),
                 "temperature": 0.2,
                 **({"seed": self.seed} if self.seed is not None else {}),
                 "max_tokens": max_tokens,
@@ -316,18 +320,21 @@ class LLMQuantStrategist:
             tot_tok = int(raw_usage.get("total_tokens") or (in_tok + out_tok))
         except (ValueError, TypeError, OverflowError) as exc:
             raise CycleError("invalid token usage") from exc
+        if constraint and data.get("proposal_format") != FORMAT:
+            # Charge the response even if the server silently ignored constrained decoding.
+            content = ""
         return content, {
             "input_tokens": in_tok,
             "output_tokens": out_tok,
             "total_tokens": tot_tok,
         }
 
-    def _call_backend(self, prompt: str) -> tuple[str, dict[str, int]]:
+    def _call_backend(self, prompt: str, constraint: dict | None = None) -> tuple[str, dict[str, int]]:
         if self._invoker is not None:
             return self._invoker(prompt)
         backend = get_agent_backend(self.backend_name)
         if backend.name == "http_api":
-            return self._invoke_http_api(prompt)
+            return self._invoke_http_api(prompt, constraint)
 
         executable = backend.find_executable()
         with tempfile.TemporaryDirectory() as tmp:
@@ -366,8 +373,15 @@ class LLMQuantStrategist:
         prompt_for: Callable[[str | None], str],
         validate: Callable[[dict[str, Any]], Any],
         mode: str,
+        prior_strategies: list,
+        batch_size: int = 0,
     ) -> tuple[Any, dict[str, Any]]:
         """Record usage at the call boundary, including responses discarded during repair."""
+        constraint = None
+        if self.structured:
+            if not self._invoker and self.backend_name != "http_api":
+                raise ValueError("Structured proposals require the constrained HTTP adapter")
+            constraint = {"format": FORMAT, "batch_size": batch_size, "prior": prior_strategies}
         errors: list[str] = []
         first_call = len(self.call_log)
         for attempt in range(1, self.max_retries + 2):
@@ -377,13 +391,16 @@ class LLMQuantStrategist:
                 if self.tokens_used >= self.limits.max_total_tokens:
                     raise PlannerBudgetError("max_total_tokens exhausted")
             prompt = prompt_for(errors[-1] if errors else None)
+            if constraint:
+                prompt += ("\nUse distinct strategies, including against the baseline. Avoid repeating factors "
+                           "where possible. Give a brief change and hypothesis. Omit optional reasoning.")
             row = {
                 "target": target, "attempt": attempt, "status": "backend_error",
                 "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "usage_known": False,
             }
             self.call_log.append(row)
             try:
-                raw_text, usage = self._call_backend(prompt)
+                raw_text, usage = self._call_backend(prompt, constraint)
             except (CycleError, OSError, subprocess.SubprocessError, ValueError) as exc:
                 # Network errors can contain response bodies. Persist only their type.
                 row["error"] = type(exc).__name__
@@ -404,7 +421,8 @@ class LLMQuantStrategist:
                 if row["output_tokens"] > self.limits.max_output_tokens:
                     raise PlannerBudgetError("max_output_tokens exceeded")
             try:
-                result = validate(extract_json_object(raw_text))
+                parsed = parse_structured(raw_text, batch_size) if self.structured else extract_json_object(raw_text)
+                result = validate(parsed)
             except (ValueError, TypeError, OverflowError) as exc:
                 row.update(status="invalid_proposal", error=str(exc))
                 errors.append(f"attempt {attempt} rejected: {exc}")
@@ -419,6 +437,11 @@ class LLMQuantStrategist:
             }
         raise ProposalValidationError(f"{mode} failed after {len(errors)} attempts: {errors[-1]}")
 
+    def _identity(self, strategy: Mapping[str, Any]):
+        if self.structured:
+            return strategy_key(strategy)
+        return json.dumps(strategy, sort_keys=True)
+
     def propose(
         self,
         *,
@@ -427,13 +450,13 @@ class LLMQuantStrategist:
         experiment_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         prior = {
-            json.dumps(r["strategy"], sort_keys=True): r["experiment_id"]
+            self._identity(r["strategy"]): r["experiment_id"]
             for r in history if isinstance(r.get("strategy"), Mapping)
         }
 
         def validate(parsed: dict[str, Any]) -> dict[str, Any]:
             item = validate_quant_proposal(parsed, experiment_id=experiment_id)
-            key = json.dumps(item["strategy"], sort_keys=True)
+            key = self._identity(item["strategy"])
             if key in prior:
                 raise ProposalValidationError(
                     f"duplicate strategy identical to {prior[key]}; propose a different factor, model, or parameter"
@@ -445,7 +468,7 @@ class LLMQuantStrategist:
             lambda error: build_strategist_prompt(
                 eda=eda, history=history, experiment_id=experiment_id, repair_error=error,
             ),
-            validate, "llm",
+            validate, "llm", [r["strategy"] for r in history if "strategy" in r],
         )
 
 
@@ -507,10 +530,10 @@ class LLMOneShotPlanner(LLMQuantStrategist):
                     or (self.limits and len(raw_list) != n_proposals)):
                 raise ProposalValidationError(f"expected {n_proposals} proposals")
             validated = []
-            seen_keys = {json.dumps(baseline_record.get("strategy", {}), sort_keys=True)}
+            seen_keys = {self._identity(baseline_record.get("strategy", {}))}
             for idx, entry in enumerate(raw_list[:n_proposals], start=1):
                 item = validate_quant_proposal(entry, experiment_id=f"qexp_{idx:03d}")
-                key = json.dumps(item["strategy"], sort_keys=True)
+                key = self._identity(item["strategy"])
                 if key in seen_keys:
                     raise ProposalValidationError(f"proposal {idx} duplicates an earlier strategy")
                 seen_keys.add(key)
@@ -522,5 +545,5 @@ class LLMOneShotPlanner(LLMQuantStrategist):
             lambda error: build_oneshot_plan_prompt(
                 eda=eda, baseline_record=baseline_record, n_proposals=n_proposals, repair_error=error,
             ),
-            validate, "llm_oneshot",
+            validate, "llm_oneshot", [baseline_record.get("strategy", {})], n_proposals,
         )

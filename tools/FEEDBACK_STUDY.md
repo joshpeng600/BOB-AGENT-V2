@@ -81,12 +81,12 @@ python3 tools/feedback_tables.py "$AFTER/report.json" --inference-log "$LOG" \
 
 ## Family coverage and three conditional ablations
 
-Use commit `b67e540cbe52d7ea008a3acc68489a7c7af78c42` for the benchmark and the local server. Use the model, runtime and data settings above and start a fresh inference log. Keep the previous structured study as the reference. Set `BEFORE` and `AFTER` to the two run directories. The analysis script runs in the current checkout.
+Use commit `9e933693de194be3744ffb7356ffa9bc307470a1` for the benchmark and the local server. Use the model, runtime and data settings above and start a fresh inference log. Keep the previous structured study as the reference. Set `BEFORE` and `AFTER` to the two run directories. The analysis script runs in the current checkout.
 
 ```sh
 OMP_NUM_THREADS=1 python3 tools/agent_value_benchmark.py --diverse-study \
   --data-dir "$DATA_DIR" --output-dir "$OUTPUT_DIR" \
-  --expect-protocol-sha256 c9c196b645f2454c6e53ca1912ff889d2d6d228f2df52cf742a401f73c9b5770
+  --expect-protocol-sha256 e125fbe64bfc6831fa51ee71aea065a37ec3e1a2095f404b1a0f4637971d9101
 python3 tools/coverage_analysis.py "$AFTER/report.json" \
   --previous "$BEFORE/report.json" --inference-log "$LOG" --data-dir "$DATA_DIR"
 ```
@@ -97,9 +97,17 @@ The original four arms remain the primary study. The coverage design adds two co
 |---|---|---|
 | Full adaptive minus without_structure | Constrained decoding | Same prompt, strict parsing, factor-set validation, feedback and retry limits |
 | Full adaptive minus without_dedup | Prompt exclusions, generation mask for repeats and factor-set rejection | Family order, JSON grammar, safety checks and feedback |
-| Full adaptive minus llm_no_feedback | Access to later inner outcomes and the next measurable objective | Baseline, past proposals, family schedule, constrained decoding and deduplication |
+| Full adaptive minus llm_no_feedback | Access to later inner outcomes, the next measurable objective and its action constraint | Baseline, past proposals, family schedule, constrained decoding and deduplication |
 
-Identity for this design is the strategy kind and unordered set of active factors. Duplicate slots in the disabled control consume budget. The schedule encourages breadth. It does not prove that trading signals are uncorrelated. Feedback is advisory. The next proposal can ignore the suggested action. Its trace records the previous inner decision, an observable direction of change, the action actually taken and the next inner measurement. A target improvement can happen even if the model did not follow the suggestion.
+Identity for this design is the strategy kind and unordered set of active factors. Duplicate slots in the disabled control consume budget. The schedule encourages breadth. It does not prove that trading signals are uncorrelated. For each adaptive proposal after the first, use only the preceding scored inner result to assign a target. If the prior result is missing, no target is assigned. Keep the complete preceding proposal history for the exclusions. No later outcome enters the no-feedback prompt.
+
+1. For a turnover failure with room to increase smoothing, raise the minimum EMA span. For a drawdown failure, require inverse volatility weighting.
+2. For a rank IC failure or another rejection, rotate factors. Enumerate unused sets within each allowed family and require the smallest feasible number of shared factors. The free slot retains all three families. Turning off deduplication removes the exclusions before this calculation.
+3. After an inner promotion, transfer at least one factor if feasible. Record the actual overlap even if no factor could be transferred.
+
+The decoder masks choices with no feasible continuation. A separate validator enforces the objective in both decoding arms. The trace measures action compliance and the next change in the targeted inner metric separately. Compliance is enforced by design and cannot demonstrate that the model learned. The feedback contrast measures the complete feedback policy, including the action constraints.
+
+The advisory pilot used benchmark and server commit `b67e540cbe52d7ea008a3acc68489a7c7af78c42`, protocol `c9c196b645f2454c6e53ca1912ff889d2d6d228f2df52cf742a401f73c9b5770`, and analysis commit `4d6c6a8fbd3ad8249f8f98ac8a0f6b1f6ad1be57`. Some proposed rotations required impossible disjoint factor sets. Keep those outputs separate. Use the pilot analysis revision for that schema. The current analyzer rejects a different search design.
 
 The primary contrast for each mechanism is full minus disabled outer net Sharpe on same-seed, same-window completed searches with equal actual calls. Average within each window, then across available windows equally. No eligible pair leaves the effect undefined. Count rejected calls, retries, costs and completions on all scheduled runs. These are conditional leave-one-out contrasts. The study cannot separate all interactions. Never sum three contrasts as independent returns.
 

@@ -7,6 +7,7 @@ import re
 from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.planner import CAUSAL_FACTOR_CATALOG, SUPPORTED_STRATEGY_KINDS
 from src.quant.proposal_format import FORMAT, strategy_key
+from src.quant.search_policy import SCHEDULE, signature
 
 # Integers, literals and punctuation use exact encodings. Text fields have a token bound.
 TEXT = object()
@@ -39,23 +40,44 @@ def _number(maximum, ends, *, signed=False, precision=6):
         fraction += next_piece
 
 
-def _strategy(seen):
+def _viable_factors(remaining, selected, excluded):
+    """A prefix is viable when at least one unused superset can still be closed."""
+    if not excluded:
+        return remaining
+    viable = []
+    for factor in remaining:
+        prefix = set(selected) | {factor}
+        choices = 2 ** (len(remaining) - 1) - int(len(prefix) < 2)
+        blocked = sum(prefix <= used for used in excluded)
+        if choices > blocked:
+            viable.append(factor)
+    return viable
+
+
+def _strategy(seen, slot="any", supports=None):
     yield ('{"kind":',)
-    kind = json.loads((yield tuple(map(json.dumps, SUPPORTED_STRATEGY_KINDS))))
+    kinds = SUPPORTED_STRATEGY_KINDS if slot == "any" else (slot,)
+    kind = json.loads((yield tuple(map(json.dumps, kinds))))
+    excluded = {names for family, names in (supports or ()) if family == kind}
     spec = {"kind": kind}
     factors = list(CAUSAL_FACTOR_CATALOG)
     if kind == "single_factor":
         yield (',"factor":',)
+        factors = [f for f in factors if frozenset([f]) not in excluded]
         spec["factor"] = json.loads((yield tuple(map(json.dumps, factors))))
     else:
         blend = kind == "weighted_blend"
         yield (',"weights":{',) if blend else (',"factors":[',)
         selected = {}
         while True:
-            factor = json.loads((yield tuple(map(json.dumps, factors))))
+            viable = _viable_factors(factors, selected, excluded)
+            factor = json.loads((yield tuple(map(json.dumps, viable))))
             factors.remove(factor)
             close = "}" if blend else "]"
-            ends = ((",",) if factors else ()) + ((close,) if selected else ())
+            current = frozenset([*selected, factor])
+            can_close = bool(selected) and current not in excluded
+            can_extend = _viable_factors(factors, current, excluded)
+            ends = ((",",) if can_extend else ()) + ((close,) if can_close else ())
             if blend:
                 yield (":",)
                 weight, delimiter = yield from _number(5, ends, signed=True)
@@ -87,11 +109,14 @@ def _strategy(seen):
     # Resolve uniqueness at the last choice. Every prefix still has legal continuations:
     # 30 different spans and at most 7 prior strategies in the published comparison.
     yield ('"ema_span":',)
-    available = [f"{n}}}" for n in range(1, 31) if strategy_key(dict(spec, ema_span=n)) not in seen]
+    available = [f"{n}}}" for n in range(1, 31) if seen is None or strategy_key(dict(spec, ema_span=n)) not in seen]
     if not available:
         raise ValueError("No unused strategy continuation")
     spec["ema_span"] = int((yield available)[:-1])
-    seen.add(strategy_key(spec))
+    if seen is not None:
+        seen.add(strategy_key(spec))
+    if supports is not None:
+        supports.add(signature(spec))
 
 
 def proposal_grammar(constraint):
@@ -100,7 +125,11 @@ def proposal_grammar(constraint):
     if (constraint["format"] != FORMAT or type(count) is not int or not 0 <= count <= 7
             or not isinstance(prior, list) or not 1 <= len(prior) <= 7 or (count and len(prior) != 1)):
         raise ValueError("Invalid structured request")
-    seen = {strategy_key(s) for s in prior}
+    coverage = constraint.get("coverage")
+    if coverage is not None and type(coverage.get("dedup")) is not bool:
+        raise ValueError("Missing coverage policy")
+    seen = {strategy_key(s) for s in prior} if coverage is None else None
+    supports = {signature(s) for s in prior} if coverage and coverage["dedup"] else None
     if count:
         yield ('{"proposals":[',)
     for index in range(count or 1):
@@ -108,7 +137,8 @@ def proposal_grammar(constraint):
             yield (",",)
         name = f"qexp_{len(prior) + index:03d}"
         yield ('{"name":"' + name + '","strategy":',)
-        yield from _strategy(seen)
+        slot = SCHEDULE[len(prior) - 1 + index] if coverage else "any"
+        yield from _strategy(seen, slot, supports)
         for field in ("single_change", "hypothesis"):
             yield (f',"{field}":"',)
             yield TEXT

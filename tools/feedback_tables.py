@@ -17,6 +17,7 @@ if __package__ in (None, ""):
 
 from src.quant.benchmark_protocol import protocol_hash
 from src.quant.proposal_format import FORMAT
+from src.quant.search_policy import EXTRA_ARMS, design
 from tools.agent_value_benchmark import ARMS, FEEDBACK, mean_available, paired_deltas, summarize_arms
 
 
@@ -113,7 +114,12 @@ def reconcile_transport(report: dict, log: Path) -> list[dict]:
     if not lines or not lines[0].endswith(" " + report["protocol"]["model"]):
         raise ValueError("Model identity does not match the frozen protocol")
     receipts = [json.loads(line) for line in lines[1:]]
-    calls = [(row, arm, call) for row in report["per_round"] for arm in ARMS[1:] for call in row[arm]["calls"]]
+    arms = ARMS[1:]
+    if "search_design" in report["protocol"]:
+        if report["protocol"]["search_design"] != design():
+            raise ValueError("Unexpected ablation design")
+        arms += EXTRA_ARMS
+    calls = [(row, arm, call) for row in report["per_round"] for arm in arms for call in row[arm]["calls"]]
     if len(receipts) != len(calls):
         raise ValueError("Mismatched inference and planner call counts")
     ledger = []

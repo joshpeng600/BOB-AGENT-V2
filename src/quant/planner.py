@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.factors import REGISTERED_FACTORS
 from src.quant.proposal_format import FORMAT, parse_structured, strategy_key
+from src.quant.search_policy import SCHEDULE, SearchPolicy, search_prompt, signature
 from tools.orchestrator.backends import get_agent_backend
 from tools.orchestrator.constants import CycleError
 
@@ -375,6 +376,7 @@ class LLMQuantStrategist:
         mode: str,
         prior_strategies: list,
         batch_size: int = 0,
+        policy: SearchPolicy | None = None,
     ) -> tuple[Any, dict[str, Any]]:
         """Record usage at the call boundary, including responses discarded during repair."""
         constraint = None
@@ -382,6 +384,8 @@ class LLMQuantStrategist:
             if not self._invoker and self.backend_name != "http_api":
                 raise ValueError("Structured proposals require the constrained HTTP adapter")
             constraint = {"format": FORMAT, "batch_size": batch_size, "prior": prior_strategies}
+            if policy:
+                constraint["coverage"] = {"dedup": policy.dedup}
         errors: list[str] = []
         first_call = len(self.call_log)
         for attempt in range(1, self.max_retries + 2):
@@ -391,7 +395,7 @@ class LLMQuantStrategist:
                 if self.tokens_used >= self.limits.max_total_tokens:
                     raise PlannerBudgetError("max_total_tokens exhausted")
             prompt = prompt_for(errors[-1] if errors else None)
-            if constraint:
+            if constraint and not policy:
                 prompt += ("\nUse distinct strategies, including against the baseline. Avoid repeating factors "
                            "where possible. Give a brief change and hypothesis. Omit optional reasoning.")
             row = {
@@ -421,7 +425,7 @@ class LLMQuantStrategist:
                 if row["output_tokens"] > self.limits.max_output_tokens:
                     raise PlannerBudgetError("max_output_tokens exceeded")
             try:
-                parsed = parse_structured(raw_text, batch_size) if self.structured else extract_json_object(raw_text)
+                parsed = parse_structured(raw_text, batch_size) if self.structured or policy else extract_json_object(raw_text)
                 result = validate(parsed)
             except (ValueError, TypeError, OverflowError) as exc:
                 row.update(status="invalid_proposal", error=str(exc))
@@ -547,3 +551,47 @@ class LLMOneShotPlanner(LLMQuantStrategist):
             ),
             validate, "llm_oneshot", [baseline_record.get("strategy", {})], n_proposals,
         )
+
+
+class CoveragePlanner(LLMOneShotPlanner):
+    """Shared proposal contract for the full design and its single-switch ablations."""
+
+    def __init__(self, *, policy: SearchPolicy, **kwargs):
+        super().__init__(structured=policy.structured, **kwargs)
+        self.policy = policy
+
+    def _plan(self, eda, history, batch_size, target):
+        prior = [r["strategy"] for r in history]
+        offset = len(prior) - 1
+        if offset < 0 or offset + (batch_size or 1) > len(SCHEDULE):
+            raise ValueError("Outside the family schedule")
+
+        def validate(doc):
+            entries = doc["proposals"] if batch_size else [doc]
+            seen = {signature(s) for s in prior}
+            items = []
+            for index, raw in enumerate(entries, start=offset):
+                item = validate_quant_proposal(raw, experiment_id=f"qexp_{index+1:03d}")
+                key = signature(item["strategy"])
+                if SCHEDULE[index] not in ("any", key[0]):
+                    raise ProposalValidationError(f"Expected {SCHEDULE[index]} for slot {index+1}")
+                if self.policy.dedup and key in seen:
+                    raise ProposalValidationError(f"Repeated factor set for {key[0]}: {sorted(key[1])}")
+                seen.add(key)
+                items.append(item)
+            return items if batch_size else items[0]
+
+        return self._generate(
+            target, lambda err: search_prompt(self.policy, history, eda, CAUSAL_FACTOR_CATALOG, batch_size, err),
+            validate, "llm_oneshot" if batch_size else "llm", prior, batch_size, policy=self.policy,
+        )
+
+    def propose(self, *, eda, history, experiment_id):
+        if experiment_id != f"qexp_{len(history):03d}":
+            raise ValueError("Unexpected proposal position")
+        return self._plan(eda, history, 0, experiment_id)
+
+    def propose_plan(self, *, eda, baseline_record, n_proposals):
+        if n_proposals < 1:
+            raise ValueError("Expected a positive batch size")
+        return self._plan(eda, [baseline_record], n_proposals, "oneshot_plan")

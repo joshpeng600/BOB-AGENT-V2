@@ -30,8 +30,9 @@ from src.quant.evaluator import evaluate_quant_gate, evaluate_walk_forward
 from src.quant.factors import build_strategy_signal
 from src.quant.integrity import quant_run_commit, verify_quant_protected_files
 from src.quant.proposal_format import FORMAT
+from src.quant.search_policy import EXTRA_ARMS, assess_target, design, feedback_target, policy_for
 from src.quant.planner import (
-    CAUSAL_FACTOR_CATALOG, SUPPORTED_STRATEGY_KINDS, LLMOneShotPlanner, LLMQuantStrategist,
+    CAUSAL_FACTOR_CATALOG, SUPPORTED_STRATEGY_KINDS, CoveragePlanner, LLMOneShotPlanner, LLMQuantStrategist,
     PlannerBudgetError, PlannerLimits, ProposalValidationError,
 )
 from tools.quant_research_loop import DEFAULT_RESEARCH_PLAN, _build_reflection, run_train_eda
@@ -129,7 +130,10 @@ def _run_arm_search(
         elif planner is None:
             raise ValueError("Missing sequential planner")
         for step in range(1, budget):
-            if arm in ("llm_adaptive", "llm_no_feedback"):
+            target = None
+            if arm in ("llm_adaptive", "llm_no_feedback", *EXTRA_ARMS):
+                if isinstance(planner, CoveragePlanner) and planner.policy.feedback:
+                    target = feedback_target(records)
                 item, _ = planner.propose(
                     eda=eda, history=_planner_history(arm, records), experiment_id=f"qexp_{step:03d}",
                 )
@@ -145,7 +149,13 @@ def _run_arm_search(
                 gate = evaluate_quant_gate(best, wf, canary, gate_cfg)
                 if gate["decision"] == "KEEP":
                     champion, best = item, wf
-            records.append(_record(item, canary, wf, gate))
+            record = _record(item, canary, wf, gate)
+            if isinstance(planner, CoveragePlanner):
+                record.update(hypothesis=item["hypothesis"], single_change=item["single_change"],
+                              failed_checks=[k for k, ok in gate.get("checks", {}).items() if not ok])
+                if target:
+                    record["feedback_test"] = assess_target(target, records[-1]["strategy"], item["strategy"], wf)
+            records.append(record)
         result.update(
             selected_champion_id=champion["experiment_id"], selected_champion_name=champion["name"],
             selected_strategy=champion["strategy"], inner_valid_net_sharpe=best["net_sharpe"],
@@ -196,7 +206,7 @@ def _score_selection(result: dict, panel: MarketPanel, folds: list, evaluation: 
     result["wall_time_seconds"] = round(result["wall_time_seconds"] + time.monotonic() - start, 4)
 
 
-def _build_mock_invokers(round_idx: int, n_proposals: int = 7) -> tuple[Any, Any]:
+def _build_mock_invokers(round_idx: int, n_proposals: int = 7, *, diverse=False) -> tuple[Any, Any]:
     """Identically seeded sequential fixtures deliberately ignore feedback in both arms."""
     oneshot_proposals = [
         {
@@ -284,7 +294,17 @@ def _build_mock_invokers(round_idx: int, n_proposals: int = 7) -> tuple[Any, Any
         return json.dumps({"proposals": oneshot_proposals[:n_proposals]}), {"input_tokens": 420, "output_tokens": 380, "total_tokens": 800}
 
     # A different permutation per seed, never a pre-programmed advantage for feedback.
-    np.random.default_rng(round_idx).shuffle(adaptive_sequence)
+    if diverse:
+        blend, ridge = oneshot_proposals[6], adaptive_sequence[2]
+        oneshot_proposals = [
+            oneshot_proposals[0], blend, ridge, oneshot_proposals[1],
+            dict(blend, strategy=dict(blend["strategy"], weights={"mom_120d": 0.5, "rev_5d": 0.5})),
+            dict(ridge, strategy=dict(ridge["strategy"], factors=["mom_120d", "low_vol_20d"])),
+            oneshot_proposals[2],
+        ]
+        adaptive_sequence = list(oneshot_proposals)
+    else:
+        np.random.default_rng(round_idx).shuffle(adaptive_sequence)
     step_counter = {"i": 0}
 
     def _adaptive_invoker(_prompt: str) -> tuple[str, dict[str, int]]:
@@ -298,16 +318,19 @@ def _build_mock_invokers(round_idx: int, n_proposals: int = 7) -> tuple[Any, Any
 def _make_planner(arm: str, root: Path, protocol: dict, seed: int) -> LLMQuantStrategist:
     limits = protocol["budget"]
     invoker = None
+    diverse = "search_design" in protocol
     if protocol["backend"] == "mock_llm":
-        one, sequential = _build_mock_invokers(seed, limits["experiments"] - 1)
+        one, sequential = _build_mock_invokers(seed, limits["experiments"] - 1, diverse=diverse)
         invoker = one if arm == "llm_oneshot" else sequential
     cls = LLMOneShotPlanner if arm == "llm_oneshot" else LLMQuantStrategist
-    return cls(
+    kwargs = dict(
         backend_name=protocol["backend"], repo_root=root, invoker=invoker,
-        structured=protocol.get("proposal_format") == FORMAT,
         model=protocol["model"], seed=seed, max_retries=limits["max_retries"],
         limits=PlannerLimits(limits["max_calls"], limits["max_total_tokens"], limits["max_output_tokens"]),
     )
+    if diverse:
+        return CoveragePlanner(policy=policy_for(arm), **kwargs)
+    return cls(structured=protocol.get("proposal_format") == FORMAT, **kwargs)
 
 
 def _run_window(root: Path, protocol: dict, window: dict, panel: MarketPanel) -> list[dict[str, Any]]:
@@ -327,11 +350,14 @@ def _run_window(root: Path, protocol: dict, window: dict, panel: MarketPanel) ->
         budget=protocol["budget"]["experiments"], baseline=baseline, base_wf=base_wf,
     )
     rule = _run_arm_search("rule_fixed", None, **search)
+    # The extra leave-one-out controls share the same inner baseline and are also
+    # locked before outer scoring. The four-arm summary never pools their costs.
+    arms = ARMS + EXTRA_ARMS if "search_design" in protocol else ARMS
     rows = []
     for idx in range(protocol["rounds"]):
         seed = protocol["first_seed"] + idx
         row = {"window_id": window["id"], "round": idx + 1, "seed": seed, "rule_fixed": rule}
-        for arm in ARMS[1:]:
+        for arm in arms[1:]:
             row[arm] = _run_arm_search(arm, _make_planner(arm, root, protocol, seed), **search)
         rows.append(row)
 
@@ -342,7 +368,7 @@ def _run_window(root: Path, protocol: dict, window: dict, panel: MarketPanel) ->
         raise RuntimeError("Shared outer baseline failed causality audit")
     window["outer_baseline_net_sharpe"] = outer_base["net_sharpe"]
     for row in rows:
-        for arm in ARMS:
+        for arm in arms:
             if arm == "rule_fixed" and row["round"] > 1:
                 continue
             _score_selection(row[arm], scoring_panel, outer, evaluation, outer_base, gate)
@@ -417,7 +443,7 @@ def _write_report(report: dict, output_dir: Path) -> None:
             writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
             writer.writeheader()
             for row in report["per_round"]:
-                for arm in ARMS:
+                for arm in (ARMS + EXTRA_ARMS if "search_design" in report["protocol"] else ARMS):
                     if arm == "rule_fixed" and row["round"] > 1:
                         continue
                     run = row[arm]
@@ -439,6 +465,7 @@ def run_agent_value_benchmark(
     backend_name: str = "http_api",
     mock_llm: bool = False,
     structured: bool = False,
+    diverse_study: bool = False,
     persist_outputs: bool = True,
     protocol_path: Path | None = None,
     expected_protocol_sha256: str | None = None,
@@ -479,7 +506,11 @@ def run_agent_value_benchmark(
     )
     if "proposal_format" in protocol:
         raise ValueError("Use --structured to select the proposal format")
-    if structured:
+    if "search_design" in protocol:
+        raise ValueError("Use --diverse-study to select the coverage and ablation design")
+    if diverse_study:
+        protocol["search_design"] = design()
+    if structured or diverse_study:
         if backend not in ("http_api", "mock_llm"):
             raise ValueError("Structured decoding needs the constrained HTTP adapter or a mock")
         protocol["proposal_format"] = FORMAT
@@ -512,6 +543,10 @@ def run_agent_value_benchmark(
         "matched_feedback_windows": sum(w["matched_feedback_pairs"] > 0 for w in windows),
         "per_round": rows, "wall_time_seconds": round(time.monotonic() - start, 4),
     }
+    if diverse_study:
+        report["ablation_status"] = "completed" if all(
+            row[a]["status"] == "completed" for row in rows for a in (*EXTRA_ARMS, "llm_adaptive", "llm_no_feedback")
+        ) else "partial"
     if persist_outputs:
         _write_report(report, output_dir or repo_root / "artifacts/agent_value")
     return report
@@ -526,6 +561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rounds", type=int)
     parser.add_argument("--budget", type=int)
     parser.add_argument("--agent-backend", default="http_api")
+    parser.add_argument("--diverse-study", action="store_true", help="Four arms plus two leave-one-out controls")
     parser.add_argument("--structured", action="store_true", help="Use quant-json-v1 with local constrained decoding")
     parser.add_argument("--mock-llm", action="store_true", help="Use deterministic offline responses")
     parser.add_argument("--output-dir", type=Path, help="Parent directory for a new report and results CSV")
@@ -535,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_agent_value_benchmark(
             Path(__file__).resolve().parents[1], data_dir=args.data_dir, synthetic=args.synthetic,
             rounds=args.rounds, budget=args.budget, backend_name=args.agent_backend, mock_llm=args.mock_llm,
-            structured=args.structured,
+            structured=args.structured, diverse_study=args.diverse_study,
             protocol_path=args.protocol, expected_protocol_sha256=args.expect_protocol_sha256,
             output_dir=args.output_dir, persist_outputs=not args.no_persist,
         )
@@ -552,7 +588,9 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"{report['matched_feedback_windows']} windows | delta={report['causal_contrasts'][FEEDBACK]}")
     if "output_dir" in report:
         print(f"Output: {report['output_dir']}")
-    return 0 if report["status"] == "completed" else 1
+    if "ablation_status" in report:
+        print(f"Ablation runs: {report['ablation_status']}")
+    return 0 if report["status"] == report.get("ablation_status", "completed") == "completed" else 1
 
 
 if __name__ == "__main__":

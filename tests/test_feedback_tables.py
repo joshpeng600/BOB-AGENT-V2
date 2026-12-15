@@ -9,7 +9,8 @@ from pathlib import Path
 
 from src.quant.benchmark_protocol import protocol_hash
 from tools.agent_value_benchmark import ARMS, FEEDBACK, paired_deltas, summarize_arms
-from tools.feedback_tables import build_tables, export_tables, reconcile_transport
+from src.quant.proposal_format import FORMAT
+from tools.feedback_tables import build_tables, compare_formats, export_tables, reconcile_transport
 
 
 def arm(name, sharpe, n_calls, failed=False):
@@ -51,6 +52,38 @@ def fixture():
 
 
 class FeedbackTableTests(unittest.TestCase):
+    def test_comparison_never_substitutes_zero_for_an_unidentified_effect(self):
+        before, after = fixture(), fixture()
+        after["protocol"]["proposal_format"] = FORMAT
+        after["protocol_sha256"] = protocol_hash(after["protocol"])
+        for row in before["per_round"]:
+            row["llm_no_feedback"] = arm("blind", None, 2, failed=True)
+            row["paired_deltas"] = paired_deltas(row)
+        for i, window in enumerate(before["windows"]):
+            window.update(matched_feedback_pairs=0, paired_contrasts={FEEDBACK: None},
+                          arm_summary=summarize_arms(before["per_round"][i*2:i*2+2]))
+        before.update(matched_feedback_windows=0, matched_feedback_pairs=0,
+                      causal_contrasts={FEEDBACK: None}, arm_summary=summarize_arms(before["per_round"]))
+        rows = {(x["window_id"], x["metric"]): x for x in compare_formats(before, after)}
+        self.assertEqual(rows["all", "pair_rate"]["change"], 0.75)
+        self.assertEqual(rows["B", "matched_pairs"]["after"], 1)
+        self.assertIsNone(rows["all", "feedback_sharpe_delta"]["change"])
+        self.assertIsNone(rows["all", "sequential_tokens_per_pair"]["before"])
+        self.assertEqual(rows["all", "sequential_tokens_per_pair"]["after"], 30)
+
+    def test_comparison_rejects_protocol_or_fixed_control_drift(self):
+        before, after = fixture(), fixture()
+        after["protocol"].update(proposal_format=FORMAT, model="different")
+        after["protocol_sha256"] = protocol_hash(after["protocol"])
+        with self.assertRaisesRegex(ValueError, "identical effective protocols"):
+            compare_formats(before, after)
+        after["protocol"]["model"] = "local"
+        after["protocol_sha256"] = protocol_hash(after["protocol"])
+        for row in after["per_round"]:
+            row["rule_fixed"]["selected_strategy"]["kind"] = "different"
+        with self.assertRaisesRegex(ValueError, "Fixed control"):
+            compare_formats(before, after)
+
     def test_keep_exclusions_and_costs_and_weight_windows_equally(self):
         report = fixture()
         pairs, costs = build_tables(report)

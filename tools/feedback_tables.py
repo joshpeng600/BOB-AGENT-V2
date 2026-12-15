@@ -16,6 +16,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.quant.benchmark_protocol import protocol_hash
+from src.quant.proposal_format import FORMAT
 from tools.agent_value_benchmark import ARMS, FEEDBACK, mean_available, paired_deltas, summarize_arms
 
 
@@ -133,10 +134,62 @@ def reconcile_transport(report: dict, log: Path) -> list[dict]:
     return ledger
 
 
-def export_tables(path: Path, log: Path | None = None) -> None:
+def compare_formats(before: dict, after: dict) -> list[dict]:
+    """Compare two matched schedules. Missing effects and incomplete metering stay missing."""
+    if ("proposal_format" in before["protocol"]
+            or protocol_hash({**before["protocol"], "proposal_format": FORMAT}) != after["protocol_sha256"]):
+        raise ValueError("Expected identical effective protocols except for structured proposals")
+    for report in (before, after):
+        build_tables(report)
+    for a, b in zip(before["per_round"], after["per_round"]):
+        for key in ("status", "selected_strategy", "outer_blind_metrics"):
+            if a["rule_fixed"].get(key) != b["rule_fixed"].get(key):
+                raise ValueError("Fixed control changed between runs")
+
+    def measures(summary: dict, planned: int, effect: float | None, matched: int) -> dict:
+        values = {
+            "planned_pairs": planned, "matched_pairs": matched,
+            "pair_rate": round(matched / planned, 6), "feedback_sharpe_delta": effect,
+        }
+        for key in ("runs", "completed", "actual_calls", "failed_calls", "retries", "total_tokens"):
+            values[key] = sum(a[key] for a in summary.values())
+        if not all(a["usage_complete"] for a in summary.values()):
+            values["total_tokens"] = None
+        sequential = [summary[k] for k in ("llm_no_feedback", "llm_adaptive")]
+        values["sequential_tokens_per_pair"] = (
+            round(sum(a["total_tokens"] for a in sequential) / matched, 2)
+            if matched and all(a["usage_complete"] for a in sequential) else None
+        )
+        for arm in ARMS:
+            values[arm + "_completed"] = summary[arm]["completed"]
+            values[arm + "_tokens"] = summary[arm]["total_tokens"] if summary[arm]["usage_complete"] else None
+        return values
+
+    def groups(report):
+        yield ("all", measures(report["arm_summary"], len(report["per_round"]),
+                               report["causal_contrasts"][FEEDBACK], report["matched_feedback_pairs"]))
+        for w in report["windows"]:
+            yield (w["id"], measures(w["arm_summary"], report["protocol"]["rounds"],
+                                     w["paired_contrasts"][FEEDBACK], w["matched_feedback_pairs"]))
+
+    rows = []
+    for (window, old), (_, new) in zip(groups(before), groups(after)):
+        for key, x in old.items():
+            y = new[key]
+            rows.append({
+                "window_id": window, "metric": key, "before": x, "after": y,
+                "change": round(y - x, 6) if x is not None and y is not None else None,
+                "before_protocol_sha256": before["protocol_sha256"],
+            })
+    return rows
+
+
+def export_tables(path: Path, log: Path | None = None, compare_with: Path | None = None) -> None:
     report = json.loads(path.read_text(encoding="utf-8"))
     pairs, costs = build_tables(report)
     tables = {"paired_windows.csv": pairs, "arm_costs.csv": costs}
+    if compare_with:
+        tables["before_after.csv"] = compare_formats(json.loads(compare_with.read_text(encoding="utf-8")), report)
     if log:
         tables["inference_receipts.csv"] = reconcile_transport(report, log)
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
@@ -156,5 +209,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--inference-log", type=Path)
+    parser.add_argument("--compare-with", type=Path, help="Original unstructured report on the same schedule")
     args = parser.parse_args()
-    export_tables(args.report, args.inference_log)
+    export_tables(args.report, args.inference_log, args.compare_with)

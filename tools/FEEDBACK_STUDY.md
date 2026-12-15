@@ -53,3 +53,28 @@ python3 tools/control_tower.py --export artifacts/experiment-review.html
 * **inference_receipts.csv** reconciles the separate log against the ordered planner attempts by count, seed and usage. Raw prompt and response bodies are not retained. The receipt hashes allow comparison across runs, but the planner does not independently store the request bytes.
 
 Keep all benchmark files and participant records in ignored artifact directories. The Control Tower reads the latest local study. Its offline HTML must be re-exported to include new results.
+
+## Compare structured proposals with the original run
+
+Use the same model files and runtime described above. To reproduce the first structured development run, use the benchmark and local transport from clean commit `fd1176f08ea12d143f53bec36ea81f5088b7a986`. Run the server with a fresh log. Keep the original report and log separate. From the same model and data environment, run
+
+```sh
+OMP_NUM_THREADS=1 python3 tools/agent_value_benchmark.py --structured \
+  --data-dir "$DATA_DIR" --output-dir "$OUTPUT_DIR" \
+  --expect-protocol-sha256 40c9ea55139be8e992dff2bee3d649cb3c35afe9935bbcb070f3fc5085dda0d3
+```
+
+The optional `--structured` switch selects `quant-json-v1`. The current local MLX adapter enforces the grammar during decoding. Other HTTP servers must implement the same extension and acknowledge it. A missing acknowledgement consumes the recorded response budget and cannot yield a valid proposal. The default command keeps the original planner for reproducibility. Mock responses exercise the validator and accounting only.
+
+The decoder enforces field types, factor membership, list length, numeric ranges and nonempty descriptions. It names each proposal by its position, limits each text field to 21 tokens, blend weights and ridge penalties to six decimal places, and turnover buffers to four. Each batch is generated from a single prompt with no intermediate scores. The two sequential arms use the same exclusions, each derived only from that arm's prior strategies including the baseline. Only the adaptive prompt includes later decisions and scores.
+
+Positive rescalings of blend weights and permutations of ridge columns are treated as duplicates. The mask excludes used EMA spans at the last parameter choice when all other parameters match. The model selects among remaining continuations. No strategy is substituted after sampling. Each proposal still passes independent JSON, bounds, causal-factor and uniqueness checks before scoring. Changing only EMA can produce a distinct specification, so unique specifications alone do not establish diverse signals.
+
+With the current checkout, set `BEFORE` and `AFTER` to the two run directories and `LOG` to the new transport log. Generate the paired table, costs, receipts and a comparison in the new directory.
+
+```sh
+python3 tools/feedback_tables.py "$AFTER/report.json" --inference-log "$LOG" \
+  --compare-with "$BEFORE/report.json"
+```
+
+`before_after.csv` compares all windows and each window separately. Only the proposal format may change in the effective protocol. Both runs must agree on fixed control status, strategy and outer metrics. Changes are computed as after minus before. Undefined estimates remain blank. Sequential tokens per matched pair include failed attempts in both sequential arms, divided by completed equal-call pairs. Compare feedback effects only when both studies identify them on comparable windows.

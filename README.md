@@ -251,22 +251,66 @@ studies (`reports/`):
    - **Shapley Attribution**: **78.7%** of `RankIC` gain and **70.8%** of pre-cost `Gross Sharpe`
      gain come from the **Prediction Signal** (`S1`), while **Net Sharpe (`+2.218`)** splits
      **48.5% Signal (`+1.075`) + 51.5% Portfolio/Cost Control (`+1.143`)** with **`+0.672` synergy**.
-3. **3-Arm Agent Marginal Value Benchmark (`tools/agent_value_benchmark.py`, real 25 US ETFs)**:
+3. **Historical three-arm benchmark (original evaluator, 25 US ETFs)**:
    - Evaluates **Arm 1 (`Rule-Fixed`)** vs **Arm 2 (`LLM-OneShot`, writes all steps upfront)** vs
-     **Arm 3 (`LLM-Adaptive`, sees intermediate OOS feedback)** on an **unseen 12-month Outer
-     Blind Window (`2023-07..2024-06`)** after searching strictly on `2022-01..2023-06`
+     **Arm 3 (`LLM-Adaptive`, sees intermediate OOS feedback)** on one shared 12-month
+     outer window (`2023-07..2024-06`) after searching on `2022-01..2023-06`
      (official `2024-07..2025-12` holdout remains 100% locked, `test_access=false`).
    - Empirical 2-round live NVIDIA NIM (`nemotron-3.5-bolt-e4b`, budget=6) findings
      (`reports/agent_value_benchmark.json`):
      - `Rule-Fixed`: Blind Sharpe `-3.061` (MDD `15.5%`, `0` tokens)
      - `LLM-OneShot`: Blind Sharpe `-0.916 ± 2.145` (`+1.230` in R1, `-3.061` in R2; `1,848` tokens — high variance)
-     - `LLM-Adaptive`: Blind Sharpe `-1.418 ± 0.000` (MDD `6.4%`, `+1.643` over Rule-Fixed with zero variance, `12,319` tokens — reliably eliminates worst-case collapse while revealing a concrete token-vs-exploration trade-off on 4B models).
+     - `LLM-Adaptive`: Blind Sharpe `-1.418 ± 0.000` (MDD `6.4%`, `+1.643` over Rule-Fixed across two runs, `12,319` tokens). Both repeats share the same market window and planning frequency differs between arms.
 
 ```bash
 python3 tools/bpr_infonce_mechanism_study.py --synthetic --seeds 0,1,2
 python3 tools/quant_attribution_study.py --data-dir data/quant
-python3 tools/agent_value_benchmark.py --data-dir data/quant --rounds 2 --budget 6 --mock-llm
 ```
+
+### Four-arm feedback study
+
+Run the offline check with the [versioned protocol](configs/benchmarks/agent_value_v2.json).
+
+```bash
+python3 tools/agent_value_benchmark.py --synthetic --mock-llm
+python3 tools/control_tower.py --export artifacts/experiment-review.html
+```
+
+Open **反馈对照** to inspect the latest local run by window. Each run writes a fresh
+`artifacts/agent_value/<run>/report.json` and `results.csv`. The historical
+[three-arm report](reports/agent_value_benchmark.json) uses the earlier evaluator.
+
+| Planner | Proposal timing | Visible after the common baseline |
+|---|---|---|
+| Fixed rule | Preset sequence, once per window | Fixed plan including the blocked look-ahead control |
+| One-shot | All proposals in one response | Training EDA and baseline |
+| Sequential without feedback | One per step | Prior proposal IDs and parameters |
+| Adaptive | One per step | Same proposals plus inner scores, decisions, canary outcomes and reflections |
+
+Each of three non-overlapping half-year outer windows follows a 12-month inner
+search. Only bars through the inner cutoff reach the search. All choices for a
+window are locked before outer scoring. The two repeats use seeds 17 and 18.
+The primary contrast is adaptive minus sequential without feedback in outer net
+Sharpe. Only completed pairs with equal call counts enter the contrast. Average
+the paired differences within each window first, then weight windows equally.
+A false promotion is a final inner winner that fails the same gate against the
+outer baseline. The denominator counts final promotions with an outer score.
+A failed run contributes its recorded costs and has no outer score.
+
+Each run has eight experiment slots including the baseline, nine planner calls
+at most, up to two schema repairs per request, 2,048 output tokens per call and
+a 24,000 total-token budget. Rejected responses consume budget. The HTTP adapter
+limits output to the remaining allowance and checks total usage when each
+response arrives. A response crossing the limit is charged in full and discarded.
+Missing usage stops that arm with `usage_complete=false`. The offline fixture
+uses identical proposal sequences for both sequential arms and simulated usage.
+Its zero feedback difference checks isolation and accounting.
+
+Use `--protocol FILE` to change the schedule, and `--rounds` or `--budget` for
+explicit overrides. The effective protocol hash covers those settings, model,
+data, evaluation inputs and fixed plan. Pass it back via `--expect-protocol-sha256`
+to reject drift before search. A partial run saves its evidence and exits 1.
+Invalid configuration exits 2. Development windows are retrospective.
 
 ## Installation & layered dependencies
 

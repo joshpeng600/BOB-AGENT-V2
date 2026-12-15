@@ -9,6 +9,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -16,7 +17,6 @@ from src.quant.evaluator import VALID_WEIGHTING_MODES
 from src.quant.factors import REGISTERED_FACTORS
 from tools.orchestrator.backends import get_agent_backend
 from tools.orchestrator.constants import CycleError
-from tools.orchestrator.telemetry import extract_token_usage
 
 
 CAUSAL_FACTOR_CATALOG: tuple[str, ...] = tuple(
@@ -27,6 +27,19 @@ SUPPORTED_STRATEGY_KINDS = ("single_factor", "weighted_blend", "walk_forward_rid
 
 class ProposalValidationError(ValueError):
     """Raised when an LLM-generated quant strategy proposal fails schema or safety checks."""
+
+
+@dataclass(frozen=True)
+class PlannerLimits:
+    """Shared per-arm limits, including repair calls and rejected responses."""
+
+    max_calls: int
+    max_total_tokens: int
+    max_output_tokens: int
+
+
+class PlannerBudgetError(RuntimeError):
+    """An exhausted or unmetered request cannot contribute a proposal."""
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -159,26 +172,25 @@ def build_strategist_prompt(
     repair_error: str | None = None,
 ) -> str:
     """Construct a compact, token-efficient prompt for an LLM Quant Strategist."""
-    compact_history = [
-        {
-            "experiment_id": r["experiment_id"],
-            "name": r["name"],
-            "decision": r["decision"],
-            "canary_passed": bool(r["canary_audit"]["passed"]),
-            "net_sharpe": r["metrics"]["net_sharpe"] if r.get("metrics") else None,
-            "dsr": r["metrics"].get("deflated_sharpe_ratio") if r.get("metrics") else None,
-            "rank_ic": r["metrics"]["rank_ic"] if r.get("metrics") else None,
-            "max_drawdown": r["metrics"]["max_drawdown"] if r.get("metrics") else None,
-            "daily_turnover": r["metrics"]["daily_turnover"] if r.get("metrics") else None,
-            "reflection": r.get("reflection", ""),
-        }
-        for r in history[-6:]
-    ]
+    compact_history = []
+    for record in history[-6:]:
+        entry = {"experiment_id": record["experiment_id"], "strategy": record.get("strategy", {})}
+        # The sequential control supplies only proposal identities and parameters after step 0.
+        if "decision" in record:
+            metrics = record.get("metrics") or {}
+            entry.update({
+                "name": record["name"], "decision": record["decision"],
+                "canary_passed": bool(record["canary_audit"]["passed"]),
+                "net_sharpe": metrics.get("net_sharpe"), "dsr": metrics.get("deflated_sharpe_ratio"),
+                "rank_ic": metrics.get("rank_ic"), "max_drawdown": metrics.get("max_drawdown"),
+                "daily_turnover": metrics.get("daily_turnover"), "reflection": record.get("reflection", ""),
+            })
+        compact_history.append(entry)
     lines = [
         "You are Role A/D Quant Research Strategist inside BOB-Quant.",
         "Propose ONE single-variable, strictly causal cross-sectional ETF alpha experiment.",
         "Hard rules: NEVER use future information; test set is locked (test_access=false); "
-        "optimize net-of-cost OOS Sharpe across 3 Walk-Forward folds while controlling turnover and drawdown.",
+        "optimize net-of-cost OOS Sharpe across Walk-Forward folds while controlling turnover and drawdown.",
         f"Target experiment_id: {experiment_id}",
         f"Available causal factors: {list(available_factors)}",
         f"Supported strategy kinds: {list(SUPPORTED_STRATEGY_KINDS)}",
@@ -209,11 +221,22 @@ class LLMQuantStrategist:
         repo_root: Path | None = None,
         max_retries: int = 2,
         invoker: Callable[[str], tuple[str, dict[str, int]]] | None = None,
+        limits: PlannerLimits | None = None,
+        seed: int | None = None,
+        model: str | None = None,
     ) -> None:
         self.backend_name = backend_name
         self.repo_root = (repo_root or Path.cwd()).resolve()
         self.max_retries = max(0, int(max_retries))
         self._invoker = invoker
+        self.limits = limits
+        self.seed = seed
+        self.model = model
+        self.call_log: list[dict[str, Any]] = []
+
+    @property
+    def tokens_used(self) -> int:
+        return sum(row["total_tokens"] for row in self.call_log)
 
     def _invoke_http_api(self, prompt: str) -> tuple[str, dict[str, int]]:
         api_key = (
@@ -228,13 +251,17 @@ class LLMQuantStrategist:
                 "http_api planner requires OPENAI_API_KEY (or BOB_AGENT_API_BASE_URL + BOB_AGENT_API_KEY). "
                 "Export your key or use --planner rule for offline deterministic mode."
             )
-        model = os.environ.get("BOB_AGENT_API_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
-        max_tokens = int(os.environ.get("BOB_AGENT_API_MAX_TOKENS", "2048"))
+        model = self.model or os.environ.get("BOB_AGENT_API_MODEL", "").strip() or "gpt-4.1-mini"
+        if self.limits:
+            max_tokens = min(self.limits.max_output_tokens, self.limits.max_total_tokens - self.tokens_used)
+        else:
+            max_tokens = int(os.environ.get("BOB_AGENT_API_MAX_TOKENS", "2048"))
         url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
         body = json.dumps(
             {
                 "model": model,
                 "temperature": 0.2,
+                **({"seed": self.seed} if self.seed is not None else {}),
                 "max_tokens": max_tokens,
                 "messages": [
                     {
@@ -251,7 +278,9 @@ class LLMQuantStrategist:
 
         data: dict[str, Any] | None = None
         last_exc: Exception | None = None
-        for attempt in range(3):
+        # Metered benchmarks must surface every HTTP attempt, including gateway failures.
+        transport_retries = 0 if self.limits else 2
+        for attempt in range(transport_retries + 1):
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
@@ -260,28 +289,33 @@ class LLMQuantStrategist:
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:300]
                 last_exc = CycleError(f"http_api returned HTTP {exc.code}: {detail}")
-                if exc.code in {502, 503, 504} and attempt < 2:
+                if exc.code in {502, 503, 504} and attempt < transport_retries:
                     time.sleep(1.5 * (attempt + 1))
                     continue
                 raise last_exc from exc
             except (urllib.error.URLError, TimeoutError) as exc:
                 last_exc = CycleError(f"http_api request failed: {exc}")
-                if attempt < 2:
+                if attempt < transport_retries:
                     time.sleep(1.5 * (attempt + 1))
                     continue
                 raise last_exc from exc
-        if data is None:
-            raise last_exc or CycleError("http_api returned no response")
+        if not isinstance(data, dict):
+            raise last_exc or CycleError("http_api returned no JSON object")
 
         choices = data.get("choices") or []
         content = ""
-        if choices and isinstance(choices[0], Mapping):
+        if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
             msg = choices[0].get("message") or {}
-            content = str(msg.get("content", ""))
+            content = str(msg.get("content", "")) if isinstance(msg, Mapping) else ""
         raw_usage = data.get("usage") or {}
-        in_tok = int(raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens") or 0)
-        out_tok = int(raw_usage.get("completion_tokens") or raw_usage.get("output_tokens") or 0)
-        tot_tok = int(raw_usage.get("total_tokens") or (in_tok + out_tok))
+        if not isinstance(raw_usage, Mapping):
+            raise CycleError("invalid token usage")
+        try:
+            in_tok = int(raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens") or 0)
+            out_tok = int(raw_usage.get("completion_tokens") or raw_usage.get("output_tokens") or 0)
+            tot_tok = int(raw_usage.get("total_tokens") or (in_tok + out_tok))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise CycleError("invalid token usage") from exc
         return content, {
             "input_tokens": in_tok,
             "output_tokens": out_tok,
@@ -326,6 +360,65 @@ class LLMQuantStrategist:
             usage = backend.extract_token_usage(proc.stdout)
             return raw, usage
 
+    def _generate(
+        self,
+        target: str,
+        prompt_for: Callable[[str | None], str],
+        validate: Callable[[dict[str, Any]], Any],
+        mode: str,
+    ) -> tuple[Any, dict[str, Any]]:
+        """Record usage at the call boundary, including responses discarded during repair."""
+        errors: list[str] = []
+        first_call = len(self.call_log)
+        for attempt in range(1, self.max_retries + 2):
+            if self.limits:
+                if len(self.call_log) >= self.limits.max_calls:
+                    raise PlannerBudgetError("max_calls exhausted")
+                if self.tokens_used >= self.limits.max_total_tokens:
+                    raise PlannerBudgetError("max_total_tokens exhausted")
+            prompt = prompt_for(errors[-1] if errors else None)
+            row = {
+                "target": target, "attempt": attempt, "status": "backend_error",
+                "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "usage_known": False,
+            }
+            self.call_log.append(row)
+            try:
+                raw_text, usage = self._call_backend(prompt)
+            except (CycleError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                # Network errors can contain response bodies. Persist only their type.
+                row["error"] = type(exc).__name__
+                raise
+            for key in ("input_tokens", "output_tokens", "total_tokens"):
+                value = usage.get(key, 0)
+                if self.limits and (type(value) is not int or value < 0):
+                    raise PlannerBudgetError("invalid token usage")
+                row[key] = int(value)
+            row["total_tokens"] = max(row["total_tokens"], row["input_tokens"] + row["output_tokens"])
+            row["usage_known"] = row["total_tokens"] > 0
+            if self.limits:
+                row["status"] = "budget_error"
+                if not row["usage_known"]:
+                    raise PlannerBudgetError("missing token usage")
+                if self.tokens_used > self.limits.max_total_tokens:
+                    raise PlannerBudgetError("max_total_tokens exceeded")
+                if row["output_tokens"] > self.limits.max_output_tokens:
+                    raise PlannerBudgetError("max_output_tokens exceeded")
+            try:
+                result = validate(extract_json_object(raw_text))
+            except (ValueError, TypeError, OverflowError) as exc:
+                row.update(status="invalid_proposal", error=str(exc))
+                errors.append(f"attempt {attempt} rejected: {exc}")
+                continue
+            row["status"] = "accepted"
+            calls = self.call_log[first_call:]
+            return result, {
+                "planner_mode": mode, "llm_backend": self.backend_name,
+                "attempts": attempt, "recovery_events": errors,
+                **{key: sum(call[key] for call in calls)
+                   for key in ("input_tokens", "output_tokens", "total_tokens")},
+            }
+        raise ProposalValidationError(f"{mode} failed after {len(errors)} attempts: {errors[-1]}")
+
     def propose(
         self,
         *,
@@ -333,55 +426,26 @@ class LLMQuantStrategist:
         history: Sequence[Mapping[str, Any]],
         experiment_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Generate and validate the next quant experiment proposal, retrying on schema errors."""
-        repair_error: str | None = None
-        total_tokens = 0
-        input_tokens = 0
-        output_tokens = 0
-        attempts = 0
-        recovery_events: list[str] = []
-        prior_strategy_keys = {
-            json.dumps(r.get("strategy", {}), sort_keys=True): str(r.get("experiment_id", ""))
-            for r in history
-            if isinstance(r.get("strategy"), Mapping)
+        prior = {
+            json.dumps(r["strategy"], sort_keys=True): r["experiment_id"]
+            for r in history if isinstance(r.get("strategy"), Mapping)
         }
 
-        for attempt in range(self.max_retries + 1):
-            attempts = attempt + 1
-            prompt = build_strategist_prompt(
-                eda=eda,
-                history=history,
-                experiment_id=experiment_id,
-                repair_error=repair_error,
-            )
-            raw_text, usage = self._call_backend(prompt)
-            total_tokens += int(usage.get("total_tokens", 0))
-            input_tokens += int(usage.get("input_tokens", 0))
-            output_tokens += int(usage.get("output_tokens", 0))
-            try:
-                parsed = extract_json_object(raw_text)
-                validated = validate_quant_proposal(parsed, experiment_id=experiment_id)
-                strategy_key = json.dumps(validated["strategy"], sort_keys=True)
-                if strategy_key in prior_strategy_keys:
-                    dup_id = prior_strategy_keys[strategy_key]
-                    raise ProposalValidationError(
-                        f"duplicate strategy identical to {dup_id}; propose a different factor, model, or parameter"
-                    )
-                return validated, {
-                    "planner_mode": "llm",
-                    "llm_backend": self.backend_name,
-                    "attempts": attempts,
-                    "recovery_events": recovery_events,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "total_tokens": total_tokens,
-                }
-            except ProposalValidationError as exc:
-                repair_error = str(exc)
-                recovery_events.append(f"attempt {attempts} rejected: {repair_error}")
+        def validate(parsed: dict[str, Any]) -> dict[str, Any]:
+            item = validate_quant_proposal(parsed, experiment_id=experiment_id)
+            key = json.dumps(item["strategy"], sort_keys=True)
+            if key in prior:
+                raise ProposalValidationError(
+                    f"duplicate strategy identical to {prior[key]}; propose a different factor, model, or parameter"
+                )
+            return item
 
-        raise ProposalValidationError(
-            f"LLM strategist failed after {attempts} attempts: {repair_error}"
+        return self._generate(
+            experiment_id,
+            lambda error: build_strategist_prompt(
+                eda=eda, history=history, experiment_id=experiment_id, repair_error=error,
+            ),
+            validate, "llm",
         )
 
 
@@ -437,59 +501,26 @@ class LLMOneShotPlanner(LLMQuantStrategist):
         baseline_record: Mapping[str, Any],
         n_proposals: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        repair_error: str | None = None
-        total_tokens = 0
-        input_tokens = 0
-        output_tokens = 0
-        attempts = 0
-        recovery_events: list[str] = []
-        base_key = json.dumps(baseline_record.get("strategy", {}), sort_keys=True)
+        def validate(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+            raw_list = parsed.get("proposals")
+            if (not isinstance(raw_list, list) or len(raw_list) < n_proposals
+                    or (self.limits and len(raw_list) != n_proposals)):
+                raise ProposalValidationError(f"expected {n_proposals} proposals")
+            validated = []
+            seen_keys = {json.dumps(baseline_record.get("strategy", {}), sort_keys=True)}
+            for idx, entry in enumerate(raw_list[:n_proposals], start=1):
+                item = validate_quant_proposal(entry, experiment_id=f"qexp_{idx:03d}")
+                key = json.dumps(item["strategy"], sort_keys=True)
+                if key in seen_keys:
+                    raise ProposalValidationError(f"proposal {idx} duplicates an earlier strategy")
+                seen_keys.add(key)
+                validated.append(item)
+            return validated
 
-        for attempt in range(self.max_retries + 1):
-            attempts = attempt + 1
-            prompt = build_oneshot_plan_prompt(
-                eda=eda,
-                baseline_record=baseline_record,
-                n_proposals=n_proposals,
-                repair_error=repair_error,
-            )
-            raw_text, usage = self._call_backend(prompt)
-            total_tokens += int(usage.get("total_tokens", 0))
-            input_tokens += int(usage.get("input_tokens", 0))
-            output_tokens += int(usage.get("output_tokens", 0))
-            try:
-                parsed = extract_json_object(raw_text)
-                raw_list = parsed.get("proposals")
-                if not isinstance(raw_list, list) or len(raw_list) < 1:
-                    raise ProposalValidationError("JSON must include a non-empty 'proposals' list")
-                validated: list[dict[str, Any]] = []
-                seen_keys = {base_key}
-                for idx, entry in enumerate(raw_list[:n_proposals], start=1):
-                    item = validate_quant_proposal(entry, experiment_id=f"qexp_{idx:03d}")
-                    key = json.dumps(item["strategy"], sort_keys=True)
-                    if key in seen_keys:
-                        raise ProposalValidationError(
-                            f"proposal {idx} duplicates an earlier strategy in the one-shot plan"
-                        )
-                    seen_keys.add(key)
-                    validated.append(item)
-                if len(validated) < n_proposals:
-                    raise ProposalValidationError(
-                        f"expected {n_proposals} proposals, got {len(validated)}"
-                    )
-                return validated, {
-                    "planner_mode": "llm_oneshot",
-                    "llm_backend": self.backend_name,
-                    "attempts": attempts,
-                    "recovery_events": recovery_events,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "total_tokens": total_tokens,
-                }
-            except ProposalValidationError as exc:
-                repair_error = str(exc)
-                recovery_events.append(f"oneshot attempt {attempts} rejected: {repair_error}")
-
-        raise ProposalValidationError(
-            f"LLM one-shot planner failed after {attempts} attempts: {repair_error}"
+        return self._generate(
+            "oneshot_plan",
+            lambda error: build_oneshot_plan_prompt(
+                eda=eda, baseline_record=baseline_record, n_proposals=n_proposals, repair_error=error,
+            ),
+            validate, "llm_oneshot",
         )

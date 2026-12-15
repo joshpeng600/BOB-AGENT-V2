@@ -1,7 +1,7 @@
 """Unit and end-to-end tests for the three scientific mechanism & attribution studies:
   1. BPR-1 vs BPR-4 mean vs InfoNCE-4 (K=1 T=1 equivalence + hard-negative stratification)
   2. Quant 2x2 Signal vs Portfolio/Risk Shapley attribution
-  3. 3-Arm Agent Marginal Value Benchmark (Rule-Fixed vs LLM-OneShot vs LLM-Adaptive)
+  3. Four-arm agent benchmark with a sequential no-feedback control
 """
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ class ScientificStudiesTests(unittest.TestCase):
         self.assertAlmostEqual(net["signal_shapley_contribution"] + net["portfolio_shapley_contribution"],
                                campaign["champion"]["net_sharpe_vs_baseline"], places=5)
 
-    def test_study3_oneshot_planner_and_3arm_agent_value_benchmark(self):
+    def test_study3_oneshot_planner_and_four_arm_agent_value_benchmark(self):
         calls = {"n": 0}
         baseline_rec = {
             "experiment_id": "qexp_000",
@@ -151,11 +151,23 @@ class ScientificStudiesTests(unittest.TestCase):
         )
         self.assertFalse(bench["test_access"])
         self.assertTrue(bench["official_holdout_test_locked"])
-        self.assertEqual(set(bench["arm_summary"].keys()), {"rule_fixed", "llm_oneshot", "llm_adaptive"})
+        self.assertEqual(set(bench["arm_summary"].keys()), {"rule_fixed", "llm_oneshot", "llm_no_feedback", "llm_adaptive"})
+        self.assertEqual(bench["status"], "completed")
+        self.assertEqual(bench["matched_feedback_windows"], 3)
+        self.assertEqual(bench["matched_feedback_pairs"], 3)
+        for row in bench["per_round"]:
+            self.assertEqual(row["rule_fixed"]["canary_blocks"], 1)
+            self.assertEqual(row["llm_oneshot"]["actual_calls"], 1)
+            for arm in ("llm_adaptive", "llm_no_feedback"):
+                self.assertEqual(row[arm]["budget_used"], 5)
+                self.assertEqual(row[arm]["actual_calls"], 4)
+                self.assertEqual(row[arm]["total_tokens"], 4 * 560)
+            self.assertEqual(row["paired_deltas"]["adaptive_minus_no_feedback_blind_sharpe"], 0.0)
         for key in (
             "oneshot_minus_rule_blind_sharpe",
             "adaptive_minus_oneshot_blind_sharpe",
             "adaptive_minus_rule_blind_sharpe",
+            "adaptive_minus_no_feedback_blind_sharpe",
         ):
             self.assertIn(key, bench["causal_contrasts"])
 

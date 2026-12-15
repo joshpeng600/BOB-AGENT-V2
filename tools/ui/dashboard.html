@@ -174,6 +174,7 @@
   <nav class="tower-nav" aria-label="Control Tower">
     <a href="#overview" id="nav-overview">Overview</a>
     <a href="#review/exp_001" id="nav-review" lang="zh-CN">实验复核</a>
+    <a href="#feedback-study" id="nav-study" lang="zh-CN" hidden>反馈对照</a>
   </nav>
   <main id="review-view" lang="zh-CN" hidden>
     <h2>实验复核</h2>
@@ -272,6 +273,8 @@
       </table>
     </div>
   </section>
+
+  <section class="card" id="feedback-study" lang="zh-CN" hidden></section>
 
   <section class="card" id="quant-section" style="display:none;">
     <div class="card-head">
@@ -1007,6 +1010,53 @@ function renderQuant() {
   }).join("");
 }
 
+function renderFeedbackStudy() {
+  const study = DATA.feedback_study;
+  const section = document.getElementById("feedback-study");
+  section.hidden = document.getElementById("nav-study").hidden = !study;
+  if (!study) return;
+  if (study.error) {
+    section.textContent = study.error + " " + study.source;
+    return;
+  }
+  const labels = {rule_fixed:"固定规则", llm_oneshot:"一次性规划",
+    llm_no_feedback:"逐步提案 · 无反馈", llm_adaptive:"逐步提案 · 有反馈"};
+  const mock = study.backend === "mock_llm";
+  const source = study.data_mode === "synthetic" ? "合成行情" : "开发期行情";
+  const budget = study.budget;
+  section.innerHTML = `
+    <div class="card-head" style="flex-wrap:wrap">
+      <h2>中间反馈对照 · ${source} · ${mock ? "离线模拟" : esc(study.backend)}</h2>
+      <label>外层窗口 <select id="feedback-window">
+        ${study.groups.map((g,i) => `<option value="${i}">${esc(g.id)}</option>`).join("")}
+      </select></label>
+    </div>
+    <p class="review-meta">每组每轮含基线共 ${esc(budget.experiments)} 次实验，最多 ${esc(budget.max_calls)} 次调用、
+      ${esc(budget.max_total_tokens)} token。固定规则每窗运行一次。${mock ? "调用和 token 来自模拟器，仅用于检查流程。" : ""}</p>
+    <div style="overflow-x:auto"><table class="review-metric"><thead><tr>
+      <th>规划方式</th><th>完成 / 运行</th><th>失败运行</th><th>调用</th><th>失败调用</th><th>重试</th>
+      <th>输入 / 输出 token</th><th>总 token</th><th>外层平均净 Sharpe</th>
+    </tr></thead><tbody id="feedback-rows"></tbody></table></div>
+    <p id="feedback-pairs" aria-live="polite"></p>
+    <div class="review-meta">协议 SHA-256　<code>${esc(study.protocol_sha256)}</code><br>
+      代码提交　<code>${esc(study.commit_sha)}</code><br>证据　<code>${esc(study.source)}</code></div>`;
+  const select = document.getElementById("feedback-window");
+  function displayGroup() {
+    const group = study.groups[Number(select.value)];
+    document.getElementById("feedback-rows").innerHTML = study.arms.map(key => {
+      const a = group.arms[key];
+      return `<tr><th scope="row">${esc(labels[key])}</th><td>${esc(a.completed)} / ${esc(a.runs)}</td>
+        <td>${esc(a.failed)}</td><td>${esc(a.actual_calls)}</td><td>${esc(a.failed_calls)}</td><td>${esc(a.retries)}</td>
+        <td>${esc(a.input_tokens)} / ${esc(a.output_tokens)}</td><td>${esc(a.total_tokens)}${a.usage_complete ? "" : "（用量不全）"}</td>
+        <td>${fmtNum(a.outer_blind_net_sharpe_mean, 4)}</td></tr>`;
+    }).join("");
+    document.getElementById("feedback-pairs").textContent =
+      `同窗口、同种子、调用次数相同的完整配对共 ${group.pairs} 对。外层净 Sharpe 差值（有反馈减无反馈）为 ${fmtNum(group.delta, 6)}。`;
+  }
+  select.onchange = displayGroup;
+  displayGroup();
+}
+
 function renderReviewRoute() {
   const inReview = location.hash.startsWith("#review/");
   document.getElementById("overview-view").hidden = inReview;
@@ -1016,7 +1066,10 @@ function renderReviewRoute() {
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  if (!inReview) return;
+  if (!inReview) {
+    if (location.hash === "#feedback-study") document.getElementById("feedback-study").scrollIntoView();
+    return;
+  }
   const id = location.hash.slice("#review/".length);
   const reviews = DATA.reviews || {};
   document.getElementById("case-nav").innerHTML = Object.keys(reviews).map(key =>
@@ -1055,7 +1108,7 @@ function renderReviewRoute() {
       <p>目标函数　${settings("objective")}<br>每个正例的负样本数　${settings("negatives_per_positive","不适用")}
       <br>批大小　${settings("batch_size")} · 最大轮数　${settings("epochs")}</p>
       <div class="review-meta">训练提交　<code>${esc(r.run_commit)}</code><br>
-      评估提交　<code>${esc(r.evaluation_commit)}</code><br>数据 SHA-256　<code>${esc(r.data_hash)}</code></div>
+      评估提交　<code>${esc(r.evaluation_commit)}</code><br>评估器 SHA-256　<code>${esc(r.candidate.evaluator_hash)}</code><br>数据 SHA-256　<code>${esc(r.data_hash)}</code></div>
     </section>
     <section class="card"><div class="card-head"><h3>原始证据</h3><button class="btn" id="export-case">导出复核记录</button></div>
       ${Object.entries(r.sources).map(([path, text]) => `<details><summary>${esc(path)}</summary>
@@ -1081,6 +1134,7 @@ function renderAll() {
   renderProtected();
   renderAudit();
   renderPlatform();
+  renderFeedbackStudy();
   renderReviewRoute();
 }
 

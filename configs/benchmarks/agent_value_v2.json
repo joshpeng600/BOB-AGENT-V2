@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "protocol_id": "agent-value-v2",
+  "test_access": false,
+  "synthetic": {"start_date": "2018-01-01", "n_days": 1695, "n_assets": 16, "seed": 42},
+  "first_seed": 17,
+  "rounds": 2,
+  "folds": 2,
+  "budget": {
+    "experiments": 8,
+    "max_calls": 9,
+    "max_retries": 2,
+    "max_total_tokens": 24000,
+    "max_output_tokens": 2048
+  },
+  "windows": [
+    {"id": "2023-H1", "inner": ["2022-01-01", "2022-12-31"], "outer": ["2023-01-01", "2023-06-30"]},
+    {"id": "2023-H2", "inner": ["2022-07-01", "2023-06-30"], "outer": ["2023-07-01", "2023-12-31"]},
+    {"id": "2024-H1", "inner": ["2023-01-01", "2023-12-31"], "outer": ["2024-01-01", "2024-06-30"]}
+  ]
+}

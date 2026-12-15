@@ -78,3 +78,31 @@ python3 tools/feedback_tables.py "$AFTER/report.json" --inference-log "$LOG" \
 ```
 
 `before_after.csv` compares all windows and each window separately. Only the proposal format may change in the effective protocol. Both runs must agree on fixed control status, strategy and outer metrics. Changes are computed as after minus before. Undefined estimates remain blank. Sequential tokens per matched pair include failed attempts in both sequential arms, divided by completed equal-call pairs. Compare feedback effects only when both studies identify them on comparable windows.
+
+## Family coverage and three conditional ablations
+
+Use commit `b67e540cbe52d7ea008a3acc68489a7c7af78c42` for the benchmark and the local server. Use the model, runtime and data settings above and start a fresh inference log. Keep the previous structured study as the reference. Set `BEFORE` and `AFTER` to the two run directories. The analysis script runs in the current checkout.
+
+```sh
+OMP_NUM_THREADS=1 python3 tools/agent_value_benchmark.py --diverse-study \
+  --data-dir "$DATA_DIR" --output-dir "$OUTPUT_DIR" \
+  --expect-protocol-sha256 c9c196b645f2454c6e53ca1912ff889d2d6d228f2df52cf742a401f73c9b5770
+python3 tools/coverage_analysis.py "$AFTER/report.json" \
+  --previous "$BEFORE/report.json" --inference-log "$LOG" --data-dir "$DATA_DIR"
+```
+
+The original four arms remain the primary study. The coverage design adds two controls per window and seed. Every search in a window is locked before the first outer score. All model arms cover single factors, blends and walk-forward ridge twice in that order, followed by one free choice. A pilot on synthetic records established the common JSON examples before the protocol was frozen.
+
+| Contrast | Disabled mechanism | What stays fixed |
+|---|---|---|
+| Full adaptive minus without_structure | Constrained decoding | Same prompt, strict parsing, factor-set validation, feedback and retry limits |
+| Full adaptive minus without_dedup | Prompt exclusions, generation mask for repeats and factor-set rejection | Family order, JSON grammar, safety checks and feedback |
+| Full adaptive minus llm_no_feedback | Access to later inner outcomes and the next measurable objective | Baseline, past proposals, family schedule, constrained decoding and deduplication |
+
+Identity for this design is the strategy kind and unordered set of active factors. Duplicate slots in the disabled control consume budget. The schedule encourages breadth. It does not prove that trading signals are uncorrelated. Feedback is advisory. The next proposal can ignore the suggested action. Its trace records the previous inner decision, an observable direction of change, the action actually taken and the next inner measurement. A target improvement can happen even if the model did not follow the suggestion.
+
+The primary contrast for each mechanism is full minus disabled outer net Sharpe on same-seed, same-window completed searches with equal actual calls. Average within each window, then across available windows equally. No eligible pair leaves the effect undefined. Count rejected calls, retries, costs and completions on all scheduled runs. These are conditional leave-one-out contrasts. The study cannot separate all interactions. Never sum three contrasts as independent returns.
+
+- `ablation_pairs.csv` and `ablation_summary.csv` retain exclusions, per-window estimates, overall effects and full costs. The full adaptive arm is reused by all three contrasts.
+- `week_comparison.csv` and `search_diagnostics.csv` show the four-arm comparison and run-level diagnostics. New factor sets exclude the baseline and count each kind and active factor set once per run. Completed-search means use the available observations. With `--data-dir`, raw signals are rebuilt using each inner fold's fit cutoff. Compute absolute cross-sectional Pearson correlations on dates with at least three finite observations and nonconstant signals. Average by date, then across proposal pairs and runs. This statistic excludes the baseline and blocked proposals.
+- `feedback_trace.csv` contains the measurable targets and hypotheses. `results.csv` and `inference_receipts.csv` include the extra controls. `arm_costs.csv`, `paired_windows.csv` and Control Tower cover only the primary four arms. Total run time includes both extra controls. A partial ablation returns exit code 1 even when all four primary arms complete.

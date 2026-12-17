@@ -24,7 +24,8 @@
     <rect class="step" y="151" width="270" height="91" rx="11"/>
     <text x="19" y="188">ETF strategy</text>
     <text class="detail" x="19" y="216">Rules or constrained LLM</text>
-    <path class="arrow" d="M277 84h34M277 196h34"/>
+    <path class="arrow" d="M277 84h34"/>
+    <path class="arrow" d="M277 196h34"/>
     <rect class="step" x="320" y="39" width="335" height="91" rx="11"/>
     <text x="339" y="76">Independent validation</text>
     <text class="detail" x="339" y="104">Frozen predictions · GAUC + nDCG@5</text>

@@ -3,7 +3,7 @@
 固定同一份 25 ETF 日线数据、规则研究计划、策略参数、3 个验证折和单边 10 bps 交易成本。验证期为 2023-01-03 至 2024-06-28，开发数据截止日为 2024-06-30。本次仅运行规则策略与四组归因，LLM 调用次数为 0。
 
 - 数据 SHA-256 为 `6856160fe0862736d6da8b526e6dfe42b5c745e541188b6faf403ebd25afd27c`。
-- 旧评估器 SHA-256 为 `a36ed221fab1e77f27654b318a2345628149f93cb7baaf9c9a8acb0003e15c25`。历史输入报告见 [规则策略](https://github.com/joshpeng600/BOB-AGENT-V2/blob/b309d5b123da01d832469295d59d47808de869ff/reports/quant_campaign_summary.json) 和 [2×2 归因](https://github.com/joshpeng600/BOB-AGENT-V2/blob/b309d5b123da01d832469295d59d47808de869ff/reports/quant_attribution_2x2.json)。
+- 旧评估器 SHA-256 为 `a36ed221fab1e77f27654b318a2345628149f93cb7baaf9c9a8acb0003e15c25`。历史输入报告见 [规则策略](https://github.com/joshpeng600/BOB-AGENT-V2/blob/9e120d1d3a5c23c3a892671ce2c13b4bde2cad84/reports/quant_campaign_summary.json) 和 [2×2 归因](https://github.com/joshpeng600/BOB-AGENT-V2/blob/9e120d1d3a5c23c3a892671ce2c13b4bde2cad84/reports/quant_attribution_2x2.json)。
 - 新评估器 SHA-256 为 `b3b9a4edaab4ca8823dd4fbdbc91b0a513029552ec573e1159456ce27c179bae`，复算代码提交为 `7e557971ebea485f6e25985bd760a685edc9d97f`。完整输出见 [规则策略](quant_campaign_summary.json)、[2×2 归因](quant_attribution_2x2.json) 和 [逐轮决策](../coordination/quant_history.jsonl)。
 
 ## 规则策略

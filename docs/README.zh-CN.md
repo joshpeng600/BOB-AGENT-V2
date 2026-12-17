@@ -4,6 +4,8 @@
 
 模型看到上一轮评分后，能选出更好的策略吗？BOB-Agent V2 用相同的搜索预算比较不同规划方式，保留失败记录，并让复核者从最终决策查到原始证据。
 
+**[在线演示](https://joshpeng600.github.io/BOB-AGENT-V2/)** · [量化归因](https://joshpeng600.github.io/BOB-AGENT-V2/#quant) · [English demo](https://joshpeng600.github.io/BOB-AGENT-V2/#agent/en)
+
 [English](../README.md) · [演示指南](DEMO.md) · [系统架构](ARCHITECTURE.md) · [技术参考](REFERENCE.md) · [实验复现](../tools/FEEDBACK_STUDY.md)
 
 ## 直接体验

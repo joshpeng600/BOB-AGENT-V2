@@ -1,5 +1,9 @@
 # Research demo
 
+[English](https://joshpeng600.github.io/BOB-AGENT-V2/#agent/en) · [中文](https://joshpeng600.github.io/BOB-AGENT-V2/) · [Quant attribution](https://joshpeng600.github.io/BOB-AGENT-V2/#quant/en) · [Ranking decisions](https://joshpeng600.github.io/BOB-AGENT-V2/#review/en)
+
+The Pages site serves only the static replay. To rebuild the same file locally, use the steps below.
+
 A read-only walkthrough of BOB-Agent V2. Both the English and Chinese interfaces work offline. Start in the repository root. A clean V2 checkout is sufficient.
 
 ```bash

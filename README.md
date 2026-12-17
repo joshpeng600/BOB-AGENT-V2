@@ -4,7 +4,9 @@
 
 Can a model use feedback to choose better strategies? BOB-Agent lets you compare planners with the same search budget, inspect a rejected model change and trace each result back to its evaluation record.
 
-[中文介绍](docs/README.zh-CN.md) · [Interactive demo](docs/DEMO.md) · [Architecture](docs/ARCHITECTURE.md) · [Operator reference](docs/REFERENCE.md) · [Study protocols](tools/FEEDBACK_STUDY.md)
+**[Open live demo](https://joshpeng600.github.io/BOB-AGENT-V2/#agent/en)** · [在线演示](https://joshpeng600.github.io/BOB-AGENT-V2/) · [Quant attribution](https://joshpeng600.github.io/BOB-AGENT-V2/#quant/en)
+
+[中文介绍](docs/README.zh-CN.md) · [Interactive demo](docs/DEMO.md) · [Architecture](docs/ARCHITECTURE.md) · [Operator reference](docs/REFERENCE.md) · [Study protocols](tools/FEEDBACK_STUDY.md) · [Source revisions](docs/SOURCE_REVISIONS.md)
 
 ![Separate evaluation paths for ranking and ETF strategies, with a common review interface](docs/research-flow.svg)
 

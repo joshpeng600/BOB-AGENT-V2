@@ -1,5 +1,7 @@
 # Reproducing the development study and review pilot
 
+For GitHub checkouts, use the [source revision map](../docs/SOURCE_REVISIONS.md) to locate each original run by its Git tree.
+
 ## Time two evidence reviews
 
 Run from the repository root. The server prints a loopback URL and waits for the reviewer to start.

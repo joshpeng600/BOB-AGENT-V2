@@ -1,8 +1,25 @@
 # BOB-Agent architecture
 
-BOB-Agent is a five-role experiment control plane for within-user recommendation
-ranking. It separates scientific proposal, implementation, execution, and evaluation
-so that no single role can silently change the question and grade its own answer.
+V2 extends the five-role recommendation workflow with pluggable model backends,
+verified artifact transfer, and a second research workflow for quantitative strategies.
+The role and public-validation gates below apply to the recommendation workflow.
+The quantitative benchmark has its own [task contract](../governance/quant_task_contract.json)
+and [frozen search protocol](../configs/benchmarks/agent_value_v2.json).
+
+## From research to review
+
+![Two evaluation paths and the review layer](research-flow.svg)
+
+- **Ranking.** The runner freezes inputs and predictions for the independent evaluator.
+  [Review code](../tools/experiment_review.py) matches the recorded decision to its
+  approved thresholds, metric files and evaluation note.
+- **Quant.** The [benchmark](../tools/agent_value_benchmark.py) locks every selection in
+  a window before scoring outer dates. [Look-ahead probes](../src/quant/canary.py)
+  perturb future bars. A changed historical signal blocks that candidate before scoring.
+- **Presentation.** [Control Tower](../tools/control_tower.py) serves the full local
+  workbench. Its read-only [demo](../tools/research_demo.py) projects selected
+  metrics from tracked evidence. It can be built offline without model credentials,
+  runtime telemetry, personal paths or access to the original datasets.
 
 ## Roles and write authority
 

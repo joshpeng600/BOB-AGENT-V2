@@ -173,6 +173,7 @@
 
   <nav class="tower-nav" aria-label="Control Tower">
     <a href="#overview" id="nav-overview">Overview</a>
+    <a href="/demo" id="nav-demo" lang="zh-CN" hidden>研究演示 · Demo</a>
     <a href="#review/exp_001" id="nav-review" lang="zh-CN">实验复核</a>
     <a href="#feedback-study" id="nav-study" lang="zh-CN" hidden>反馈对照</a>
   </nav>
@@ -476,6 +477,7 @@ function selectTierView(tier) {
 }
 
 function renderHeader() {
+  document.getElementById("nav-demo").hidden = !DATA.meta?.live_server;
   const m = DATA.meta || {};
   const s = DATA.state || {};
   const p = DATA.protected_files || {};

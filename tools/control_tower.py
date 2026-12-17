@@ -777,9 +777,18 @@ def create_control_tower_server(
         def do_GET(self) -> None:  # noqa: N802
             try:
                 self._check_headers("GET")
-                if self.path in ("/", "/index.html"):
-                    overview = collect_overview(repo, live_server=True)
-                    body = render_dashboard_html(overview).encode("utf-8")
+                if self.path in ("/", "/index.html", "/demo"):
+                    if self.path == "/demo":
+                        from tools.research_demo import render_demo
+
+                        try:
+                            body = render_demo(repo).encode("utf-8")
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
+                            self._send_json(409, {"error": "Research evidence unavailable or inconsistent"})
+                            return
+                    else:
+                        overview = collect_overview(repo, live_server=True)
+                        body = render_dashboard_html(overview).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))

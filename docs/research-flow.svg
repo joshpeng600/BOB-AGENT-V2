@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 302" role="img" aria-labelledby="title desc">
+  <title id="title">BOB-Agent V2 research workflows</title>
+  <desc id="desc">Ranking candidates go through an independent validation gate. Quant strategies go through look-ahead probes and walk-forward scoring. Both leave records for Control Tower.</desc>
+  <defs>
+    <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1.25" fill="#79e2b8" opacity=".28"/></pattern>
+    <marker id="arrow" markerWidth="7" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M1 1 6 4 1 7" fill="none" stroke="#76dab0" stroke-width="1.2"/></marker>
+    <style>
+      text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif;fill:#ffffff;font-size:21px;font-weight:600}
+      .meta{font:600 14px Menlo,Consolas,monospace;letter-spacing:1.6px;fill:#95eabe}
+      .detail{font-size:16px;font-weight:400;fill:#c2d9d7}
+      .step{fill:#1a4847;stroke:#3d6765}
+      .arrow{stroke:#76dab0;stroke-width:2;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1080" height="302" rx="20" fill="#0c3334"/>
+  <rect x="929" width="145" height="92" fill="url(#dots)"/>
+  <g transform="translate(32 29)">
+    <text class="meta" y="14">01   PROPOSE</text>
+    <text class="meta" x="320" y="14">02   EVALUATE</text>
+    <text class="meta" x="735" y="14">03   REVIEW</text>
+    <rect class="step" y="39" width="270" height="91" rx="11"/>
+    <text x="19" y="76">Ranking candidate</text>
+    <text class="detail" x="19" y="104">One change per experiment</text>
+    <rect class="step" y="151" width="270" height="91" rx="11"/>
+    <text x="19" y="188">ETF strategy</text>
+    <text class="detail" x="19" y="216">Rules or constrained LLM</text>
+    <path class="arrow" d="M277 84h34M277 196h34"/>
+    <rect class="step" x="320" y="39" width="335" height="91" rx="11"/>
+    <text x="339" y="76">Independent validation</text>
+    <text class="detail" x="339" y="104">Frozen predictions · GAUC + nDCG@5</text>
+    <rect class="step" x="320" y="151" width="335" height="91" rx="11"/>
+    <text x="339" y="188">Walk-forward evaluation</text>
+    <text class="detail" x="339" y="216">Leakage probes · T+1 · 10 bps costs</text>
+    <path d="M661 84h30v112h-30" stroke="#76dab0" stroke-width="2" fill="none"/>
+    <path class="arrow" d="M691 140h36"/>
+    <rect x="735" y="39" width="281" height="203" rx="11" fill="#b2f1d3"/>
+    <path d="M757 83V66m9 17V56m9 27V72m9 11V61" stroke="#116654" stroke-width="5"/>
+    <text x="755" y="121" style="fill:#0b3433;font-size:25px">Control Tower</text>
+    <text class="detail" x="755" y="151" style="fill:#214e46">Inspect decisions and costs</text>
+    <text class="detail" x="755" y="176" style="fill:#214e46">Trace source hashes</text>
+    <text class="detail" x="755" y="201" style="fill:#214e46">Replay evidence offline</text>
+  </g>
+</svg>

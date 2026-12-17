@@ -13,7 +13,6 @@ from tools.common import (
     OFFICIAL_LOG_FILES,
     REQUIRED_LOG_COLUMNS,
     REQUIRED_STATIC_FILES,
-    TEST_START,
     TRAIN_START,
     VALID_END,
     ValidationError,
@@ -84,7 +83,6 @@ def inspect_data(data_dir: Path, mode: str = "experiment", config: Any = None) -
     labels: set[int] = set()
     dates: list[int] = []
     rows = 0
-    test_rows = 0
     split_rows = {"train": 0, "valid": 0, "test": 0}
     for name in OFFICIAL_LOG_FILES:
         path = data_dir / name
@@ -92,15 +90,17 @@ def inspect_data(data_dir: Path, mode: str = "experiment", config: Any = None) -
             reader = csv.DictReader(handle)
             _require_columns(path, reader.fieldnames, REQUIRED_LOG_COLUMNS)
             for line_number, row in enumerate(reader, start=2):
-                for column in REQUIRED_LOG_COLUMNS:
-                    if row.get(column) is None or row[column].strip() == "":
-                        raise ValidationError(f"{path}:{line_number}: null/empty {column}")
                 try:
                     date = int(row["date"])
-                except ValueError as exc:
+                except (TypeError, ValueError) as exc:
                     raise ValidationError(f"{path}:{line_number}: invalid date {row['date']!r}") from exc
                 if date < TRAIN_START or date > 99999999:
                     raise ValidationError(f"{path}:{line_number}: date outside supported range: {date}")
+                if date > VALID_END:
+                    raise ValidationError(f"{path}:{line_number}: date {date} after cutoff {VALID_END}")
+                for column in REQUIRED_LOG_COLUMNS:
+                    if row.get(column) is None or row[column].strip() == "":
+                        raise ValidationError(f"{path}:{line_number}: null/empty {column}")
                 try:
                     label = int(row["long_view"])
                 except ValueError as exc:
@@ -118,24 +118,15 @@ def inspect_data(data_dir: Path, mode: str = "experiment", config: Any = None) -
                 rows += 1
                 if date <= 20220421:
                     split_rows["train"] += 1
-                elif date <= VALID_END:
+                else:
                     split_rows["valid"] += 1
-                elif date >= TEST_START:
-                    split_rows["test"] += 1
-                    test_rows += 1
 
     if not rows:
         raise ValidationError("logs contain no rows")
-    if max(dates) > 20220508:
-        raise ValidationError(f"data contains date after official range: {max(dates)}")
     if labels != {0, 1}:
         raise ValidationError(f"label values must include both 0 and 1, observed {sorted(labels)}")
     if split_rows["train"] == 0 or split_rows["valid"] == 0:
         raise ValidationError("experiment data must contain both train and valid rows")
-    if mode == "experiment" and max(dates) > VALID_END:
-        raise ValidationError(
-            f"experiment data contains date {max(dates)} after cutoff {VALID_END}"
-        )
 
     video_path = data_dir / "video_features_basic_pure.csv"
     with video_path.open("r", encoding="utf-8-sig", newline="") as handle:
@@ -151,7 +142,7 @@ def inspect_data(data_dir: Path, mode: str = "experiment", config: Any = None) -
 
     return {
         "rows": rows,
-        "test_rows": test_rows,
+        "test_rows": split_rows["test"],
         "min_date": min(dates),
         "max_date": max(dates),
         "label_values": sorted(labels),

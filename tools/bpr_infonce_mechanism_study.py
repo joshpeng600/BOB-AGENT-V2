@@ -42,6 +42,8 @@ from src.models.fm import FactorizationMachine
 from src.training.bpr import build_same_user_pair_index
 from src.training.infonce import sample_same_user_groups
 
+from tools.official_rows import load_development_rows
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -323,9 +325,7 @@ def run_bpr_infonce_mechanism_study(
     else:
         target_dir = (data_dir or (repo_root / "data")).resolve()
         starter_data = importlib.import_module("starter.data")
-        raw_splits = starter_data.load(str(target_dir))
-        if raw_splits.get("test"):
-            raw_splits = {"train": raw_splits["train"], "valid": raw_splits["valid"]}
+        raw_splits = load_development_rows(target_dir)
         encoded, feature_dim = starter_data.encode(raw_splits)
         X_train, y_train, users_train = encoded["train"]
         X_valid, y_valid, users_valid = encoded["valid"]

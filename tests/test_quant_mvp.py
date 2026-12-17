@@ -7,6 +7,9 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+
+import numpy as np
 from pathlib import Path
 
 from src.quant.canary import run_lookahead_canary_audit
@@ -15,7 +18,7 @@ from src.quant.data import (
     load_market_panel,
     walk_forward_fold_slices,
 )
-from src.quant.evaluator import evaluate_quant_gate, evaluate_signal
+from src.quant.evaluator import evaluate_quant_gate, evaluate_signal, evaluate_walk_forward
 from src.quant.factors import (
     REGISTERED_FACTORS,
     build_strategy_signal,
@@ -200,6 +203,45 @@ class QuantMvpTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_gate_requires_complete_matching_fold_evidence(self):
+        def fold(i):
+            return dict(fold=i, eval_start_date=f"2023-0{i}-01", eval_end_date=f"2023-0{i}-28",
+                        net_sharpe=1.0)
+        base = dict(net_sharpe=0.0, per_fold=[dict(fold(i), net_sharpe=0.0) for i in (1, 2)])
+        candidate = dict(net_sharpe=1.0, rank_ic=0.1, max_drawdown=0.05, daily_turnover=0.1)
+        def decide(baseline, rows, **overrides):
+            return evaluate_quant_gate(baseline, dict(candidate, per_fold=rows, **overrides),
+                                       {"passed": True}, {"min_positive_folds": 2})["decision"]
+        self.assertEqual(decide(base, [fold(1), fold(2)]), "KEEP")
+        for rows in ([], [fold(1)], [fold(1), fold(1)], [fold(1), fold(3)],
+                     [fold(1), dict(fold(2), eval_end_date="2023-02-27")],
+                     [fold(1), dict(fold(2), net_sharpe=float("nan"))]):
+            with self.subTest(rows=rows):
+                self.assertEqual(decide(base, rows), "REJECT")
+        self.assertEqual(decide(dict(base, per_fold=base["per_fold"][:1]), [fold(1)]), "REJECT")
+        self.assertEqual(decide(base, [fold(1), fold(2)], n_folds=3), "REJECT")
+
+    def test_walk_forward_uses_outgoing_signal_across_boundary_and_carries_weights(self):
+        panel = generate_synthetic_market_panel(n_days=180, n_assets=8, seed=7)
+        folds = walk_forward_fold_slices(panel.dates, valid_start=panel.dates[100],
+                                         valid_end=panel.dates[159], n_folds=2)
+        signal = np.tile(np.arange(panel.n_assets), (panel.n_days, 1))
+        start = folds[1]["eval_start_idx"]
+        for incoming in (signal, -signal):
+            expected_signal = signal.copy()
+            expected_signal[start:] = incoming[start:]
+            expected = evaluate_signal(panel, expected_signal, eval_start_idx=100, eval_end_idx=159,
+                                       transaction_cost_bps=25)
+            with patch("src.quant.evaluator.build_strategy_signal",
+                       side_effect=[(signal, {}), (incoming, {})]) as fit:
+                result = evaluate_walk_forward(panel, {}, folds, transaction_cost_bps=25)
+            self.assertEqual([call.kwargs["train_end_idx"] for call in fit.call_args_list],
+                             [fold["train_end_idx"] for fold in folds])
+            self.assertEqual(result["equity_curve"], expected["equity_curve"])
+            self.assertEqual([f["n_days"] for f in result["per_fold"]], [29, 30])
+            for metric in ("n_days", "daily_turnover", "net_sharpe", "max_drawdown", "total_return"):
+                self.assertEqual(result[metric], expected[metric])
 
 
 if __name__ == "__main__":

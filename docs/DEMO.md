@@ -1,147 +1,45 @@
-# Three-minute demo
+# Research demo
 
-This demo requires no KuaiRand download, no real-data training, and no test access.
-It combines a live verification of the product surface with the immutable experiment
-history already committed to the repository.
+[English](https://joshpeng600.github.io/BOB-AGENT-V2/#agent/en) · [中文](https://joshpeng600.github.io/BOB-AGENT-V2/) · [Quant attribution](https://joshpeng600.github.io/BOB-AGENT-V2/#quant/en) · [Ranking decisions](https://joshpeng600.github.io/BOB-AGENT-V2/#review/en)
 
-## Prepare
+The Pages site serves only the static replay. To rebuild the same file locally, use the steps below.
 
-Use Python 3.10+ in a fresh clone:
+A read-only walkthrough of BOB-Agent V2. Both the English and Chinese interfaces work offline. Start in the repository root. A clean V2 checkout is sufficient.
 
 ```bash
-git clone https://github.com/joshpeng600/BOB-AGENT-PUBLIC.git
-cd BOB-AGENT-PUBLIC
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+git clone https://github.com/joshpeng600/BOB-AGENT-V2.git
+cd BOB-AGENT-V2
+python3 tools/research_demo.py
 ```
 
-Windows PowerShell activation:
+Open the printed file URL in a browser. Only the Python standard library is required. Select **EN** for English. With Control Tower running, **研究演示 · Demo** opens the same page at `/demo`. Append `#agent/en`, `#quant/en` or `#review/en` to open an English view directly.
 
-```powershell
-.venv\Scripts\Activate.ps1
-```
+## A 90-second walkthrough
 
-Do not download data for this demo. Do not pass `--execute`,
-`--allow-real-valid`, or `--auto-merge`.
-
-### Beginner setup in VS Code
-
-1. Open the final `BOB-AGENT-PUBLIC` folder in VS Code.
-2. Choose **Terminal → New Terminal** and make the terminal text large enough to read
-   in a 1080p recording.
-3. Confirm the terminal is on clean `main` with `git status --short --branch`.
-4. Activate `.venv`, or create it with the commands above if this is a clean clone.
-5. Copy the two commands in the next section exactly. Do not add any execution,
-   real-validation, merge, or test-related flags.
-
-## Live commands
-
-Run the complete repository test suite:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-Then render the next-cycle report:
-
-```bash
-python tools/run_agent_cycle.py --experiment exp_002 --action report
-```
-
-The report command is read-only with respect to tracked repository state and
-scientific execution. It reads the terminal `exp_002` state and recorded experiment
-memory, then writes ignored summaries under `artifacts/agent_cycle/exp_002/`. It does
-not create a new proposal or branch, invoke a role, train a model, produce formal
-metrics, open a PR, or access test data.
-
-The product also implements
-`python tools/run_agent_cycle.py --experiment exp_010 --action run --max-iterations 3`,
-but this recording deliberately does **not** run it: continuous mode requires a clean
-`main` checkout and an A-recorded bounded campaign authorization, and may advance real
-role PRs and approved public-validation work.
-
-Expected facts—not a byte-for-byte terminal transcript—are:
-
-- target experiment: `exp_002`;
-- current repository experiment: `exp_002`;
-- next legal receiver: `A`;
-- public-valid gate: `CONSUMED_BLOCKED`;
-- `exp_001`: `KEEP`, delta `+0.0024022507796679`;
-- `exp_002`: `REJECT`, delta `-0.0006105369033990726`;
-- `test_access=false`.
-
-In plain language, the screen should communicate: **exp_001 improved and was kept;
-exp_002 regressed and was rejected; exp_001 is still the champion; A is the next
-legal role; hidden test was never accessed.**
-
-Terminal formatting and the generated UTC timestamp may vary. Do not paste a fabricated
-transcript into the video; show the actual command output.
-
-## What is live and what is historical
-
-| Segment | Evidence type | Meaning |
+| Time | Action | What it demonstrates |
 | --- | --- | --- |
-| Test command | Live execution | Current code and contracts pass locally |
-| `--action report` | Live read-only orchestration | Current state routes the next experiment to A |
-| exp_001 metrics | Previously committed E valid-only evidence | BPR improved and was accepted |
-| exp_002 metrics | Previously committed E valid-only evidence | Two negatives regressed and were rejected |
-| Champion | Current committed state | exp_001 remains approved |
+| 0–30 s | Open **Agent evaluation**. Select 2023 H2, then 2024 H1. | Adaptive minus no-feedback net Sharpe changes from −0.473175 to +0.003110. Each half-year has two seeds. Only completed equal-call pairs count. |
+| 30–45 s | Return to **All**. Compare the reliability and ablation tables. | Constrained decoding, prompt changes and deduplication raised matched coverage to 6/6. Without constrained decoding, no pair completed in the later ablation. Its Sharpe effect is unknown. |
+| 45–70 s | Open **Quant attribution**. Move the slider or use the arrow keys. | Inspect 373 recorded NAV points. The 2×2 comparison separates signal selection from portfolio controls. T+1 execution and 10 bps one-way costs apply. |
+| 70–90 s | Open **Ranking review**, switch from `exp_001` to `exp_002` and open **Sources**. | Replay the two V1 decisions. Inspect both promotion criteria and the hashes of the source reports. |
 
-The video must not imply that a fresh model trains within three minutes. Synthetic
-smoke results, when discussed, demonstrate interfaces only and are not model-quality
-metrics.
+For a quant-first presentation start with the NAV view. Explain why carrying positions across folds changed the reported result, then show the [evaluator audit](../reports/quant_evaluator_comparison.md). Keep the rule backtest separate from the planner benchmark.
 
-## Three-minute storyboard
+## What can be shared
 
-### 0:00–0:25 — Problem
+`artifacts/portfolio/BOB-Agent-V2.html` is the single-file replay. It uses an allowlist of recorded metrics, aggregate portfolio curves and source digests. It contains no workbench execution controls. Preview the exact file before sharing. Generating it does not train a model, call a provider, or read the local `artifacts/agent_value` runs.
 
-Show the title and repository. Explain: “Recommendation experiments are fast to start
-but hard to trust. Data leakage, moving configs, and self-evaluation can silently
-select a worse model.”
+The [workbench](../README.md#run-control-tower-and-tests) and its full dashboard export contain more information, including local repository state. Use them for local diagnosis. The demo presents a reviewed edition of the [published studies](../reports/quant_coverage_ablation.md). A changed study digest requires an explicit review of the captions and tables in [the exporter](../tools/research_demo.py). The live demo endpoint returns HTTP 409 for missing or inconsistent evidence.
 
-### 0:25–0:55 — Five-agent design
+## Optional checks
 
-Open [ARCHITECTURE.md](ARCHITECTURE.md). Explain A plans and gates, C owns safe data,
-D implements models, B executes reproducibly, and E independently evaluates immutable
-predictions. Point out the PR and CI boundary.
+After installing the project requirements, run the following commands from the repository root.
 
-### 0:55–1:35 — Live demo
+```bash
+python3 scripts/check_repository_contracts.py
+python3 scripts/check_protected_files.py
+python3 -m unittest discover -s tests -v
+python3 tools/run_agent_cycle.py --experiment exp_002 --action report
+```
 
-Run the unit-test command, then the read-only report command. Highlight that A is the
-next legal receiver and the valid gate is consumed/closed. Say explicitly: “This
-report does not start a new experiment, use real data, or access test.”
-
-### 1:35–2:10 — Learning from success and failure
-
-Open the README experiment table or show the generated report. Explain:
-
-- exp_001 changed pointwise BCE to same-user BPR, improved primary by `0.002402`, and
-  was accepted;
-- exp_002 increased negatives per positive from one to two, regressed by `0.000611`,
-  and was rejected;
-- the system retained exp_001 as champion.
-
-### 2:10–2:40 — Safety and reproducibility
-
-Show the four CI workflows, protected hash manifest, experiment history, and
-`test_access=false`. Explain that synthetic smoke proves operability, public validation
-selects research changes, and hidden test is reserved for external evaluation.
-
-### 2:40–3:00 — Value and next step
-
-Close with: “BOB-Agent makes autonomous ML experimentation reviewable. It remembers
-failed ideas, preserves the best result, and can advance an A-authorized bounded
-campaign through clean commits, PRs, and CI. It stops and can resume when human or
-external evidence is required, without weakening hidden-test isolation.”
-
-## Recording checklist
-
-- Record at 1080p with readable terminal text.
-- Keep the final video under three minutes.
-- Do not display local paths containing personal information, credentials, private
-  artifact locations, or untracked files.
-- Do not show or discuss quarantined PR #25 metrics.
-- Do not run `step --execute`, `--action run`, real validation, final approval, or test
-  operations.
-- Verify the uploaded YouTube video in a signed-out browser before Devpost submission.
+The last command reads the ranking history and writes local summaries under `artifacts/agent_cycle/`. It does not advance the campaign. See [technical reference](REFERENCE.md) for operations and [feedback study](../tools/FEEDBACK_STUDY.md) for protocol reproduction.

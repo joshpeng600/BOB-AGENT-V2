@@ -3,11 +3,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 
 QUANT_PROTECTED_MANIFEST = Path("governance/quant_protected_files.json")
+
+
+def quant_run_commit(repo_root: Path) -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        sha = res.stdout.strip()
+        if len(sha) == 40:
+            return sha
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return "0" * 40
 
 
 def _sha256_lf(path: Path) -> str:

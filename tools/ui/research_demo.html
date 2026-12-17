@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BOB-Agent V2 · Research review</title>
+<style>
+:root{--ink:#132e32;--muted:#536971;--teal:#006c59;--mint:#a5f4ce;--line:#d9e3df;--navy:#324f71;--rust:#b2442d;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;background:#f3f6f3}
+button,a{font:inherit;cursor:pointer;color:inherit;text-decoration:none;border:0;background:none}
+button{padding:0}button:hover,a:hover{color:var(--teal);text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:3px solid #ed973f;outline-offset:3px}
+h1,h2,h3,p{margin:0}h1{text-wrap:balance;font-size:clamp(30px,3.2vw,42px);font-weight:650;line-height:1.2;letter-spacing:-.035em;margin:10px 0}
+h2{font-weight:630;font-size:19px;line-height:1.35;letter-spacing:-.02em}p{color:var(--muted)}
+.wrap{width:min(1110px,92%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}
+header .wrap,nav,.brand,.actions,.row,.tabs,.split,footer,.kicker{display:flex;align-items:center}
+header .wrap,.row,footer,.split{justify-content:space-between;gap:14px}
+header .wrap{min-height:76px}
+.brand{gap:10px;flex:none;font-weight:700;font-size:21px;letter-spacing:-.045em}
+.brand b{font:600 12px var(--mono);color:var(--teal);letter-spacing:0;border:1px solid #bad8ca;border-radius:5px;padding:3px 5px}
+nav{gap:26px;height:76px;font-weight:550;color:var(--muted)}
+nav a{display:grid;height:100%;align-items:center;border-bottom:3px solid transparent;padding:3px 2px 0}
+nav a[aria-current]{color:var(--teal);border-color:currentColor}
+.actions{gap:17px;font-size:14px}
+.actions button:last-child,dialog button{border:1px solid var(--line);padding:6px 12px;border-radius:7px}
+main{padding:38px 0 0}
+.kicker,small,.eyebrow{font:600 11px/1.5 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--teal)}
+.kicker{gap:10px}.kicker:before{content:"";background:var(--teal);width:23px;height:2px}
+.intro{max-width:850px;font-size:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1.87fr) minmax(0,1fr);gap:18px;margin-top:26px}
+.panel{background:white;border:1px solid var(--line);border-radius:16px;padding:25px 27px;min-width:0}
+.focus{position:relative;background:#103c3b;color:white;overflow:hidden;border-color:transparent;display:flex;flex-direction:column;align-items:start;justify-content:center;gap:12px}
+.focus:before{content:"";position:absolute;width:170px;height:170px;top:-30px;right:-20px;background:radial-gradient(#84ebc457 1.2px,transparent 1.3px) 0 0 / 12px 12px;mask-image:linear-gradient(220deg,#000,transparent 78%)}
+.focus .eyebrow{color:var(--mint);font-size:12px;letter-spacing:.05em}
+.big{font:500 clamp(36px,4vw,53px)/1.1 var(--mono);letter-spacing:-.06em;color:var(--mint)}
+.focus h2{font-size:18px}.focus p{color:#d1e3df;font-size:14px;line-height:1.72}
+.focus .rule{align-self:stretch;height:1px;background:#ffffff30;margin:3px 0}
+.tabs{gap:2px;background:#f0f4f2;border-radius:8px;padding:3px;font-size:12px;color:#43575a}
+.tabs button{border-radius:6px;padding:6px 9px;font-weight:530;white-space:nowrap}
+.tabs button[aria-pressed=true]{background:white;color:var(--teal);box-shadow:0 1px 3px #102d301f}
+.meta{font-size:13px;color:var(--muted);line-height:1.55}
+.chart{margin:20px 0 15px;--zero:70%;--name:133px}
+.bar{display:grid;grid-template-columns:var(--name) minmax(0,1fr) 81px;align-items:center;gap:12px;min-height:47px;font-size:14px;font-weight:530}
+.track{height:100%;display:flex;align-items:center;position:relative;background:linear-gradient(to right,#ecf0ef 1px,transparent 1px) 0 0/20% 100%}
+.track:after{content:"";position:absolute;width:1px;background:#728383;top:0;bottom:0;left:var(--zero)}
+.track i{position:absolute;height:20px;background:var(--color);border-radius:3px}
+.num,td:not(:first-child),output{font-family:var(--mono);letter-spacing:-.025em;text-align:right}
+.axis{position:relative;height:20px;margin:4px 93px 0 calc(var(--name) + 12px);font:11px var(--mono);color:var(--muted)}
+.axis span{position:absolute;transform:translateX(-50%)}
+.lower{margin-top:18px;display:grid;grid-template-columns:1fr 1.21fr;gap:18px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px;margin:14px 0}
+th,td{border-bottom:1px solid #e6edea;padding:10px 4px;line-height:1.35}
+th{font-weight:500;font-size:12px;color:var(--muted)}th:not(:first-child){text-align:right}td:first-child,th:first-child{padding-left:0}
+td:last-child,th:last-child{padding-right:0}
+.good{color:var(--teal);font-weight:600}.bad{color:var(--rust);font-weight:600}
+figure{margin:20px 0 0}.trend{width:100%;display:block;touch-action:pan-y}
+input{display:block;accent-color:var(--teal);width:100%;margin:6px auto 14px}
+.legend{font-size:13px;display:flex;gap:15px;align-items:center;flex-wrap:wrap}
+.dot{height:9px;width:9px;display:inline-block;margin-right:6px;border-radius:50%;background:var(--navy)}.dot.best{background:var(--teal)}
+output{font-size:13px;margin-left:auto}
+.ratio{margin:22px 0 15px;border-radius:6px;overflow:hidden;color:white;font:500 16px var(--mono);display:flex}
+.ratio span{background:var(--teal);text-align:center;padding:11px 0}.ratio span+span{background:var(--navy)}
+.steps{margin-top:18px;display:grid;gap:0;grid-template-columns:repeat(4,1fr)}
+.steps div{padding:0 18px;border-left:1px solid var(--line)}
+.steps div:first-child{padding-left:0;border:0}.steps strong{display:block;margin:6px 0}
+footer{font-size:12px;color:var(--muted);padding:24px 0 30px}
+footer button{font-weight:600;color:var(--teal)}
+dialog{padding:26px;color:inherit;width:min(620px,94vw);border:none;border-radius:16px;box-shadow:0 16px 65px #0002}
+dialog::backdrop{background:#0c272986}dialog article{margin-top:17px;overflow-wrap:anywhere}
+dialog code{font:12px/1.5 var(--mono);display:block;color:var(--muted)}dialog p{font-size:14px;margin-top:15px}
+@media(max-width:950px){.grid{grid-template-columns:1.6fr 1fr}.panel{padding:21px}.row{flex-wrap:wrap}.chart{--name:110px}.bar{font-size:13px}nav{gap:14px}.lower{grid-template-columns:1fr 1fr}}
+@media(max-width:790px){
+  header .wrap{flex-wrap:wrap;gap:5px;padding-top:14px}.brand{font-size:19px}.actions{gap:12px}
+  nav{order:3;width:100%;height:49px;gap:20px;font-size:14px}.wrap{width:min(94%,620px)}
+  .grid,.lower{grid-template-columns:1fr;gap:12px;margin-top:16px}.steps{grid-template-columns:1fr 1fr;gap:20px 0}
+  .steps div:nth-child(odd){border:none;padding-left:0}main{padding-top:26px}.focus{gap:8px}.intro{font-size:14px}
+}
+@media(max-width:510px){
+  .wrap{width:92%}.panel{padding:17px}.brand{gap:7px}.actions{gap:10px;font-size:13px}.actions button:last-child{padding:5px 8px}
+  .bar{font-size:12px;gap:6px;grid-template-columns:var(--name) minmax(0,1fr) 65px}
+  .chart{--name:85px}.axis{margin:4px 71px 0 calc(var(--name) + 6px)}.tabs{font-size:11px}
+  .tabs button{padding:6px 7px}table{font-size:12px}th{font-size:11px}.meta{font-size:12px}
+  .steps{grid-template-columns:1fr}.steps div{border:0;padding:0}h2{font-size:17px}
+  footer{flex-wrap:wrap}.legend{gap:8px;font-size:12px}output{margin-left:0}
+  nav{gap:13px;font-size:13px}.row{gap:9px}.num{letter-spacing:-.05em}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg width="33" height="33" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#0e403c"/>
+        <path d="M9 8h12a5 5 0 0 1 0 10H9z" fill="#a5f4ce"/>
+        <path d="M9 21h15a4 4 0 0 1 0 8H9z" fill="#fff"/>
+        <circle cx="20" cy="13" r="2.3" fill="#0e403c"/>
+      </svg>
+      BOB-Agent <b>V2</b>
+    </div>
+    <nav></nav>
+    <div class="actions"><button id="lang"></button><button id="open"></button></div>
+  </div>
+</header>
+<div class="wrap">
+  <main id="view"></main>
+  <footer><span id="scope"></span><button id="sources"></button></footer>
+</div>
+<dialog aria-labelledby="title">
+  <div class="row"><h2 id="title"></h2><button id="close"></button></div>
+  <p id="explain"></p><section id="digest"></section>
+</dialog>
+<noscript>请启用 JavaScript 查看本地交互报告。 Enable JavaScript to view the offline report.</noscript>
+<script type="application/json" id="snapshot">__RESEARCH_DATA__</script>
+<script>
+const $ = id => document.getElementById(id);
+const data = JSON.parse($("snapshot").textContent);
+let en = location.hash.endsWith("/en");
+let page = "agent", period = 0, selected = 0, day = data.quant.curve.length - 1;
+const t = (zh, english) => en ? english : zh;
+const signed = (n, digits = 4) => (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n).toFixed(digits);
+const count = n => Number(n).toLocaleString("en-US");
+const pct = n => (n * 100).toFixed(2) + "%";
+const stats = (titles, rows) => `<table><thead><tr>${titles.map(x=>`<th scope="col">${x}</th>`).join("")}</tr></thead>
+  <tbody>${rows.map(row=>`<tr>${row.map(x=>`<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+const choice = (key, labels, current) => `<div class="tabs">${labels.map((l,i) =>
+  `<button data-${key}="${i}" aria-pressed="${i===current}">${l}</button>`).join("")}</div>`;
+const note = (label,value,title,text) => `<aside class="panel focus" aria-live="polite">
+  <div class="eyebrow">${label}</div><div class="big">${value}</div><div class="rule"></div>
+  <h2>${title}</h2><p>${text}</p></aside>`;
+const heading = (key,title,sub) => `<div class="kicker">${key}</div><h1>${title}</h1><p class="intro">${sub}</p>`;
+
+function agentView(){
+  const a = data.agent, values = a.scores[period], delta = values[4];
+  const labels = en ? ["Fixed rules","One-shot","No feedback","Adaptive"] : ["固定规则","一次性规划","逐步无反馈","逐步有反馈"];
+  const colors = ["#8b9caa","#526e8c","#007b65","#d06544"];
+  const periods = [t("全部窗口","All"),"2023 H1","2023 H2","2024 H1"];
+  // Keep the zero line and scale fixed when comparing windows.
+  const observed = a.scores.flatMap(row => row.slice(0,4));
+  const lo = Math.floor(Math.min(...observed)), hi = Math.ceil(Math.max(...observed));
+  const at = x => (x-lo)/(hi-lo)*100;
+  const reliability = a.reliability;
+  const cost = n => count(reliability[2][n]);
+  const saving = (100*(1 - reliability[2][1]/reliability[2][0])).toFixed(1);
+  const effect = delta===0 ? t("两组表现持平","Both searches tied") : delta>0 ?
+    t("此窗口内反馈组略高","A small gain in this window") : t("反馈组得分更低","The adaptive arm scored lower");
+  return heading("01 / Agent evaluation",t("中间反馈能改善策略选择吗？","Does feedback improve strategy selection?"),
+    t("在同一组开发窗口比较四种规划方式。逐步有反馈组可以根据前一轮的内层得分调整策略。",
+      "Four planners share a search budget. Only the adaptive planner can use earlier inner scores to guide its next proposal.")) +
+    `<div class="grid"><section class="panel">
+      <div class="row"><h2>${t("外层净 Sharpe","Outer net Sharpe")}</h2>${choice("period",periods,period)}</div>
+      <div class="chart" style="--zero:${at(0)}%">
+      ${labels.map((name,i) => `<div class="bar"><span>${name}</span>
+        <div class="track" aria-hidden="true" style="background-size:${100/(hi-lo)}% 100%"><i style="--color:${colors[i]};left:${at(Math.min(0,values[i]))}%;width:${Math.abs(values[i])/(hi-lo)*100}%"></i></div>
+        <span class="num">${signed(values[i])}</span></div>`).join("")}
+      <div class="axis">${Array.from({length:hi-lo+1},(_,i)=>`<span style="left:${at(lo+i)}%">${lo+i}</span>`).join("")}</div></div>
+      <p class="meta">${t("每窗先锁定全部候选再评分。相同窗口、种子和实际调用次数的完整配对才计入差值。","Selections are locked before scoring. Pairs must match on window, seed and actual call count.")}</p>
+    </section>
+    ${note(t("反馈效应 · 有反馈减无反馈","Adaptive minus no feedback"),signed(delta,6),effect,
+      period===0 ? t("6 对搜索跨越 3 个开发期窗口。加入反馈和动作约束后，平均净 Sharpe 下降，模型多消耗 33.8% 的 token。","Six pairs span three development windows. Feedback plus action constraints lowered mean net Sharpe and used 33.8% more tokens.") :
+      t("本窗有 2 个配对。两个种子共享同一段行情，不能视为两个独立的市场样本。","Two matched pairs share the same market path. The seeds do not create independent market samples."))}
+    </div>
+    <div class="lower"><section class="panel">
+      <h2>${t("结构化提案与去重","Constrained proposals & deduplication")}</h2>
+      ${stats([t("流程指标","Reliability"),t("改造前","Before"),t("改造后","After")],[
+        [t("完整配对","Matched pairs"),...reliability[0]],[t("完成搜索","Completed searches"),...reliability[1]],["Tokens",cost(0),cost(1)]])}
+      <p class="meta">${t("第三至第四周，同预算下总 token 减少","From week 3 to week 4, total tokens fell")} ${saving}%${t("。"," under the same budget. This measures reliability.")}</p>
+    </section><section class="panel">
+      <h2>${t("单项消融 · 全部窗口","One mechanism off at a time")}</h2>
+      ${stats([t("关闭机制","Disabled"),t("完成","Done"),t("配对","Pairs"),t("开启减关闭","On − off")],
+        a.ablations.map(([done,pairs,score],i)=>[[t("结构化解码","Decoder"),t("因子集合去重","Deduplication"),t("反馈与约束","Feedback policy")][i],done,pairs,
+          score===null ? t("无法估计","N/A") : signed(score,6)]))}
+      <p class="meta">${t("第五周，关闭单项机制，其他机制保持开启。没有完整配对时不估算净 Sharpe 差值。","Week 5 holds the other mechanisms fixed. Without a complete pair, the Sharpe effect is unknown.")}</p>
+    </section></div>
+    <section class="panel" style="margin-top:18px"><h2>${t("四组主实验的总成本","Primary search costs across all windows")}</h2>
+    ${stats([t("规划组","Planner"),t("模型调用","Calls"),"Tokens"],labels.map((name,i)=>[name,a.calls[i],count(a.tokens[i])]))}
+    <p class="meta">${t("Qwen2.5-3B-Instruct 4-bit · 3 个半年窗口 · 每窗 2 个种子 · 规则每窗一次 · 共 21 次搜索，不含附加消融。","Qwen2.5-3B-Instruct 4-bit · Three half-year windows, two seeds, one fixed run per window. The 21 searches exclude extra controls.")}</p></section>`;
+}
+function quantView(){
+  const q = data.quant, all = q.curve, total = q.grid[3][0]-q.grid[0][0];
+  const X = i => 49+i*661/(all.length-1), Y = y => 12 + (1.1-y)*650;
+  const line = k => all.map((v,i)=>X(i).toFixed(1)+","+Y(v[k]).toFixed(2)).join(" ");
+  const share = q.split[0]/total;
+  return heading("02 / Quant research",t("净 Sharpe 为何改善？","What drove the net Sharpe gain?"),
+    t("将信号和组合控制分别替换，在相同的 25 只 ETF 上做 2×2 归因。三折滚动验证延续持仓，按 T+1 执行并计入单边 10 bps 成本。",
+      "Swap the signal and portfolio controls independently on 25 ETFs. Three walk-forward folds carry positions across boundaries, with T+1 execution and 10 bps one-way costs.")) +
+    `<div class="grid"><section class="panel">
+    <div class="row"><h2>${t("策略净值","Portfolio NAV")}</h2><span class="meta">2023.01 – 2024.06</span></div>
+    <figure><svg class="trend" viewBox="0 0 720 243" role="img" aria-label="${t("动量基线和四因子岭回归策略净值","Momentum and ridge portfolio NAV")}">
+      ${[.8,.9,1,1.1].map(y=>`<text x="0" y="${Y(y)+5}" fill="#536971" font-size="15">${y.toFixed(2)}</text>
+        <path d="M49 ${Y(y)} H710" stroke="${y===1?'#9baca8':'#dde7e2'}" stroke-dasharray="${y===1?'5 4':'0'}"/>`).join("")}
+      ${[0,125,249,all.length-1].map((i,j)=>`<text x="${X(i)}" y="237" text-anchor="${j===0?'start':j===3?'end':'middle'}" fill="#536971" font-size="14">${all[i][0].slice(0,7)}</text>`).join("")}
+      <polyline points="${line(1)}" stroke="#324f71" stroke-width="2.2" stroke-linejoin="round" fill="none"/>
+      <polyline points="${line(2)}" stroke="#006c59" stroke-width="2.6" stroke-linejoin="round" fill="none"/>
+      <g id="pointer"></g>
+    </svg></figure>
+    <input type="range" min="0" max="${all.length-1}" value="${day}" id="date" aria-label="${t("选择交易日","Choose a trading day")}">
+    <div class="legend"><span><i class="dot"></i>${t("动量","Momentum")} <b id="mom"></b></span>
+      <span><i class="dot best"></i>${t("岭回归组合","Ridge portfolio")} <b id="ridge"></b></span><output id="readout" for="date"></output></div>
+    </section>
+    ${note(t("规则策略 · 净 Sharpe 变化","Rule study · Net Sharpe change"),signed(total,4),
+      t("组合控制贡献略高","Portfolio controls contributed more"),
+      t("开发期净 Sharpe 从 ","Development net Sharpe moved from ")+signed(q.grid[0][0])+t(" 变为 "," to ")+signed(q.grid[3][0])+
+      t("。调整多重试验后的 DSR 为 ",". The deflated Sharpe ratio was ")+q.dsr.toFixed(3)+t("。结果仅适用于本次历史验证。",". This is historical validation only."))}
+    </div>
+    <div class="lower"><section class="panel"><h2>${t("Shapley 归因","Shapley attribution")}</h2>
+      <div class="ratio"><span style="width:${share*100}%">${pct(share)}</span><span style="flex:1">${pct(1-share)}</span></div>
+      <div class="split"><span><i class="dot best"></i>${t("预测信号","Signal")}</span><b class="num">${signed(q.split[0],6)}</b></div>
+      <div class="split"><span><i class="dot"></i>${t("组合控制","Portfolio")}</span><b class="num">${signed(q.split[1],6)}</b></div>
+      <p class="meta" style="margin-top:15px">${t("对两种替换顺序的边际增益取平均。交互项已平分给两项贡献。","Average the marginal gains in both replacement orders. Each component gets half the interaction.")}</p>
+    </section><section class="panel"><h2>${t("信号 × 组合控制","Signal × portfolio controls")}</h2>
+    ${stats([t("策略","Strategy"),"Sharpe",t("最大回撤","Max DD"),t("日换手","Turnover")],q.grid.map((r,i)=>[
+      [t("动量 · 等权","Momentum · Equal"),t("动量 · 控制","Momentum · Managed"),t("岭回归 · 等权","Ridge · Equal"),t("岭回归 · 控制","Ridge · Managed")][i],signed(r[0],3),pct(r[2]),pct(r[3])]))}
+      <p class="meta">${t("组合控制采用逆波动率加权、EMA 平滑和调仓缓冲。前视偏差对照 qexp_003 已在评分前被拦截。","Managed portfolios use inverse volatility, EMA smoothing and a trading buffer. The look-ahead control qexp_003 was blocked before scoring.")}</p>
+    </section></div>`;
+}
+
+function setupCurve(){
+  const slider=$("date"), chart=document.querySelector(".trend"), curve=data.quant.curve;
+  function inspect(i){
+    day=i;
+    const [date,m,r]=curve[i], x=49+i*661/(curve.length-1);
+    slider.value=i;
+    slider.setAttribute("aria-valuetext",date);
+    $("readout").textContent=date;
+    $("mom").textContent=m.toFixed(4);
+    $("ridge").textContent=r.toFixed(4);
+    $("pointer").innerHTML=`<path d="M${x} 12 V207" stroke="#77898b" stroke-dasharray="4 3"/>`+
+      [m,r].map((v,j)=>`<circle cx="${x}" cy="${12+(1.1-v)*650}" r="4" stroke="white" stroke-width="1.5" fill="${j?'#006c59':'#324f71'}"/>`).join("");
+  }
+  slider.oninput=()=>inspect(Number(slider.value));
+  chart.onpointermove=chart.onpointerdown=event=>{
+    const box=chart.getBoundingClientRect();
+    const f=((event.clientX-box.left)*720/box.width-49)/661;
+    inspect(Math.round(Math.max(0,Math.min(1,f))*(curve.length-1)));
+  };
+  inspect(day);
+}
+
+function rankingView(){
+  const r=data.reviews[selected];
+  const steps=[
+    [t("提出假设","Plan"),t("A 固定实验变量和门槛，C 与 D 分别负责数据和模型。","A freezes the scope. C and D handle data and modeling.")],
+    [t("执行与冻结","Execute"),t("B 校验代码与配置，运行实验，冻结预测文件及哈希。","B checks code and config, runs the job and hashes predictions.")],
+    [t("独立评估","Evaluate"),t("E 对冻结的预测文件评分，记录验证集指标。","E independently evaluates frozen predictions on validation rows.")],
+    [t("记录决策","Record"),t("A 复核结果，将保留或拒绝的理由写入实验历史。","A reviews the outcome and records the decision in history.")]
+  ];
+  const reason = r.keep ? t("同一用户内配对的 BPR 替代了逐点 BCE。候选同时超过绝对分数线与最小增益门槛。","Same-user BPR replaced pointwise BCE. Both the score floor and gain threshold were cleared.") :
+    t("将每个正样本的负样本数从 1 增至 2 后，两项验证指标均下降。继续保留 exp_001。","Increasing negatives per positive from one to two lowered both metrics. The previous winner stands.");
+  const verdict = ok=>ok?t("通过","Pass"):t("未通过","Fail");
+  return heading("03 / Ranking review",t("一次保留，一次拒绝","One improvement, one rejection"),
+    t("V2 复核了 V1 留存的两次推荐排序实验。使用同一份 KuaiRand 验证集，沿着实验配置、独立评估和门槛还原决策。",
+      "V2 replays two V1 experiments on the same KuaiRand validation set, linking the approved configuration, independent metrics and decision thresholds."))+
+    `<div class="grid"><section class="panel">
+      <div class="row"><h2>${t("用户内排序","Within-user ranking")}</h2>${choice("review",data.reviews.map(x=>x.id),selected)}</div>
+      ${stats([t("验证指标","Metric"),t("基线","Baseline"),t("候选","Candidate"),t("变化","Delta")],
+        ["GAUC","nDCG@5",t("主分数","Primary")].map((k,i)=>[k,r.scores[0][i].toFixed(6),r.scores[1][i].toFixed(6),signed(r.scores[1][i]-r.scores[0][i],6)]))}
+      <p class="meta">${t("主分数为两项指标的算术平均值。","Primary is the arithmetic mean of both metrics.")} ${count(r.rows)} ${t("条记录","rows")} · ${count(r.users)} ${t("位用户","users")}</p>
+    </section>
+    ${note(t("验证集 · 主分数变化","Validation · primary delta"),signed(r.delta,6),
+      r.keep?t("保留 exp_001","Keep exp_001"):t("拒绝 exp_002","Reject exp_002"),reason)}
+    </div>
+    <section class="panel" style="margin-top:18px"><h2>${t("两道晋级门槛","Two promotion criteria")}</h2>
+      ${stats([t("条件","Check"),t("严格大于","Must exceed"),t("实测","Observed"),t("结果","Outcome")],
+          [[t("候选分数","Score"),r.floor,r.scores[1][2]],[t("相对基线增益","Gain"),r.gain,r.delta]].map(([name,floor,v])=>
+           [name,floor.toFixed(6),v.toFixed(6),`<span class="${v>floor?'good':'bad'}">${verdict(v>floor)}</span>`]))}
+      <p class="meta">${t("按原始精度校验，界面保留六位小数。切换实验可以对照两次决策。","Checks use unrounded values. Switch experiments to compare decisions.")}</p>
+    </section>
+    <section class="panel steps">${steps.map(([name,p],i)=>`<div><small>0${i+1}</small><strong>${name}</strong><p class="meta">${p}</p></div>`).join("")}</section>`;
+}
+
+function render(){
+  const labels={agent:t("Agent 评测","Agent evaluation"),quant:t("量化归因","Quant attribution"),review:t("推荐复核","Ranking review")};
+  const key=location.hash.slice(1).split("/")[0];
+  page=Object.hasOwn(labels,key)?key:"agent";
+  document.documentElement.lang=en?"en":"zh-CN";
+  document.title="BOB-Agent V2 · "+labels[page];
+  document.querySelector("nav").innerHTML=Object.keys(labels).map(k=>`<a href="#${k}${en?'/en':''}" ${page===k?'aria-current="page"':''}>${labels[k]}</a>`).join("");
+  $("lang").textContent=t("EN","中文");
+  $("lang").setAttribute("aria-label",t("Switch to English","切换为中文"));
+  $("open").textContent=t("证据索引","Sources");
+  $("title").textContent=t("证据索引","Evidence index");
+  $("close").textContent=t("关闭","Close");
+  $("explain").textContent=t("以下为仓库内的相对路径与源文件 SHA-256。页面仅展示已记录的开发期结果。","Repository paths and source file SHA-256 digests. This view replays recorded development results.");
+  $("digest").replaceChildren();
+  for(const [path,hash] of Object.entries(data.sources)){
+    const item=document.createElement("article"),code=document.createElement("code");
+    item.textContent=path;
+    code.textContent=hash;
+    item.append(code);
+    $("digest").append(item);
+  }
+  $("scope").textContent=t("只读回放  /  仅开发与验证数据  /  官方测试集锁定","Read-only replay  /  Development & validation only  /  Holdout locked");
+  $("sources").textContent=t("查看来源与哈希 ↗","Inspect source hashes ↗");
+  $("view").innerHTML=({agent:agentView,quant:quantView,review:rankingView})[page]();
+  if(page==="quant") setupCurve();
+}
+$("view").onclick=e=>{
+  const btn=e.target.closest("button");
+  if(!btn) return;
+  if(btn.hasAttribute("data-period"))period=Number(btn.dataset.period);
+  if(btn.hasAttribute("data-review"))selected=Number(btn.dataset.review);
+  render();
+  document.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+};
+$("open").onclick=$("sources").onclick=()=>document.querySelector("dialog").showModal();
+$("close").onclick=()=>document.querySelector("dialog").close();
+$("lang").onclick=()=>{location.hash=page+(en?"":"/en");};
+window.onhashchange=()=>{en=location.hash.endsWith("/en");render();};
+render();
+</script>
+</body>
+</html>

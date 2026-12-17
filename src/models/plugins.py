@@ -49,6 +49,8 @@ def _group_sizes_by_user(user_ids: Sequence[str]) -> tuple[np.ndarray, np.ndarra
 class LightGBMRankingModel:
     """Optional LightGBM LambdaRank / Binary ranking plugin."""
 
+    checkpoint_model_name = "lightgbm_ranker"
+
     def __init__(
         self,
         feature_dim: int,
@@ -65,6 +67,13 @@ class LightGBMRankingModel:
                 "lightgbm_ranker requires the optional 'lightgbm' package (pip install lightgbm)"
             )
         self.feature_dim = int(feature_dim)
+        self.checkpoint_params = {
+            "feature_dim": int(feature_dim),
+            "num_leaves": int(num_leaves),
+            "n_estimators": int(n_estimators),
+            "lgb_objective": str(objective),
+            "seed": int(seed),
+        }
         self.learning_rate = float(learning_rate)
         self.l2 = float(l2)
         self.num_leaves = int(num_leaves)
@@ -140,6 +149,8 @@ class LightGBMRankingModel:
 class PyTorchDeepFM:
     """Optional PyTorch DeepFM (Linear + 2nd-order FM + Deep MLP) with automatic GPU/MPS/CPU."""
 
+    checkpoint_model_name = "torch_deepfm"
+
     def __init__(
         self,
         feature_dim: int,
@@ -164,6 +175,12 @@ class PyTorchDeepFM:
             if torch.cuda.is_available()
             else ("mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu")
         )
+        self.checkpoint_params = {
+            "feature_dim": int(feature_dim),
+            "embedding_dim": int(embedding_dim),
+            "hidden_dim": int(hidden_dim),
+            "seed": int(seed),
+        }
         self.learning_rate = float(learning_rate)
         self.l2 = float(l2)
 
@@ -259,15 +276,26 @@ class PyTorchDeepFM:
     predict = predict_scores
 
     def state_dict(self) -> dict[str, np.ndarray]:
-        return {
+        state = {
             name: tensor.detach().cpu().numpy().copy()
             for name, tensor in self._net.state_dict().items()
         }
+        for name, param in self._net.named_parameters():
+            for key, tensor in self._opt.state.get(param, {}).items():
+                state[f"adam/{name}/{key}"] = tensor.detach().cpu().numpy().copy()
+        return state
 
     def load_state_dict(self, state: dict[str, np.ndarray]) -> None:
         torch = self._torch
-        converted = {
+        weights = {
             name: torch.as_tensor(arr, device=self.device)
-            for name, arr in state.items()
+            for name, arr in state.items() if not name.startswith("adam/")
         }
-        self._net.load_state_dict(converted)
+        self._net.load_state_dict(weights)
+        self._opt.state.clear()
+        for name, param in self._net.named_parameters():
+            prefix = f"adam/{name}/"
+            for key in ("step", "exp_avg", "exp_avg_sq"):
+                if prefix + key in state:
+                    device = "cpu" if key == "step" else self.device
+                    self._opt.state[param][key] = torch.tensor(state[prefix + key], device=device)

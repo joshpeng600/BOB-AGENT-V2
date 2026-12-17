@@ -1,7 +1,7 @@
 """Unit and end-to-end tests for the three scientific mechanism & attribution studies:
   1. BPR-1 vs BPR-4 mean vs InfoNCE-4 (K=1 T=1 equivalence + hard-negative stratification)
   2. Quant 2x2 Signal vs Portfolio/Risk Shapley attribution
-  3. 3-Arm Agent Marginal Value Benchmark (Rule-Fixed vs LLM-OneShot vs LLM-Adaptive)
+  3. Four-arm agent benchmark with a sequential no-feedback control
 """
 from __future__ import annotations
 
@@ -63,7 +63,29 @@ class ScientificStudiesTests(unittest.TestCase):
             reconstructed = dec["signal_shapley_contribution"] + dec["portfolio_shapley_contribution"]
             self.assertAlmostEqual(reconstructed, dec["total_delta"], places=4)
 
-    def test_study3_oneshot_planner_and_3arm_agent_value_benchmark(self):
+    def test_archived_rule_replay_and_attribution_share_inputs_and_endpoints(self):
+        reports = REPO_ROOT / "reports"
+        campaign = json.loads((reports / "quant_campaign_summary.json").read_text())
+        study = json.loads((reports / "quant_attribution_2x2.json").read_text())
+        for key in ("data_hash", "commit_sha", "maximum_development_date", "transaction_cost_bps",
+                    "protected_quant_files", "test_access"):
+            self.assertEqual(campaign[key], study[key], key)
+        self.assertEqual(campaign["planner_mode"], "rule")
+        self.assertFalse(study["test_access"])
+        self.assertEqual(len(campaign["experiments"]), 8)
+        blocked = [r for r in campaign["experiments"] if not r["canary_passed"]]
+        self.assertEqual([r["experiment_id"] for r in blocked], ["qexp_003"])
+        self.assertIsNone(blocked[0]["net_sharpe"])
+        for key, cell in (("baseline", "S0_P0"), ("champion", "S1_P1")):
+            self.assertEqual(campaign[key]["net_sharpe"], study["cells"][cell]["net_sharpe"])
+            days = sum(f["eval_days"] for f in campaign["folds"]) - 1
+            self.assertEqual(len(campaign[key]["equity_curve"]), days)
+            self.assertEqual(sum(f["n_days"] for f in study["cells"][cell]["per_fold"]), days)
+        net = study["attribution"]["net_sharpe"]
+        self.assertAlmostEqual(net["signal_shapley_contribution"] + net["portfolio_shapley_contribution"],
+                               campaign["champion"]["net_sharpe_vs_baseline"], places=5)
+
+    def test_study3_oneshot_planner_and_four_arm_agent_value_benchmark(self):
         calls = {"n": 0}
         baseline_rec = {
             "experiment_id": "qexp_000",
@@ -129,11 +151,23 @@ class ScientificStudiesTests(unittest.TestCase):
         )
         self.assertFalse(bench["test_access"])
         self.assertTrue(bench["official_holdout_test_locked"])
-        self.assertEqual(set(bench["arm_summary"].keys()), {"rule_fixed", "llm_oneshot", "llm_adaptive"})
+        self.assertEqual(set(bench["arm_summary"].keys()), {"rule_fixed", "llm_oneshot", "llm_no_feedback", "llm_adaptive"})
+        self.assertEqual(bench["status"], "completed")
+        self.assertEqual(bench["matched_feedback_windows"], 3)
+        self.assertEqual(bench["matched_feedback_pairs"], 3)
+        for row in bench["per_round"]:
+            self.assertEqual(row["rule_fixed"]["canary_blocks"], 1)
+            self.assertEqual(row["llm_oneshot"]["actual_calls"], 1)
+            for arm in ("llm_adaptive", "llm_no_feedback"):
+                self.assertEqual(row[arm]["budget_used"], 5)
+                self.assertEqual(row[arm]["actual_calls"], 4)
+                self.assertEqual(row[arm]["total_tokens"], 4 * 560)
+            self.assertEqual(row["paired_deltas"]["adaptive_minus_no_feedback_blind_sharpe"], 0.0)
         for key in (
             "oneshot_minus_rule_blind_sharpe",
             "adaptive_minus_oneshot_blind_sharpe",
             "adaptive_minus_rule_blind_sharpe",
+            "adaptive_minus_no_feedback_blind_sharpe",
         ):
             self.assertIn(key, bench["causal_contrasts"])
 

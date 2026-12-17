@@ -14,6 +14,8 @@ from tools.control_tower import (
     render_dashboard_html,
     run_sandbox_from_payload,
 )
+from tools.experiment_review import load_experiment_reviews
+from tools.orchestrator.io_utils import parse_history
 from tools.orchestrator.constants import CycleError
 
 
@@ -43,6 +45,44 @@ class ControlTowerTests(unittest.TestCase):
             self.assertNotIn("__CONTROL_TOWER_DATA__", html)
             self.assertIn("exp_001", html)
             self.assertIn("exp_002", html)
+
+    def test_reviews_bind_fresh_evidence_to_both_recorded_decisions(self):
+        overview = collect_overview(REPO_ROOT)
+        reviews = overview["reviews"]
+        for exp, verdict, delta in (("exp_001", "KEEP", 0.00240225078),
+                                    ("exp_002", "REJECT", -0.00061053690)):
+            with self.subTest(exp=exp):
+                r = reviews[exp]
+                self.assertEqual(r["decision"], verdict)
+                self.assertAlmostEqual(r["delta"], delta)
+                self.assertEqual(r["minimum_gain"], 0.002)
+                self.assertEqual(r["champion"], "exp_001")
+                self.assertEqual(r["candidate"]["rows"], 124909)
+                self.assertTrue(any(path.endswith("_evaluation_result.md") for path in r["sources"]))
+        self.assertIn("fresh_44fd36", " ".join(reviews["exp_001"]["sources"]))
+        self.assertIn("PENDING_A", reviews["exp_001"]["evaluation_status"])
+        self.assertEqual(reviews["exp_002"]["evaluation_commit"][:7], "a5bd90a")
+        self.assertEqual(reviews["exp_002"]["run_commit"][:7], "fced9a7")
+        self.assertEqual(reviews["exp_002"]["candidate_config"]["negatives_per_positive"], 2)
+        html = render_dashboard_html(overview)
+        self.assertIn('href="#review/exp_001"', html)
+        self.assertIn(overview["quant"]["summary"]["data_hash"], overview["quant"]["evaluator_comparison"])
+
+    def test_missing_or_inconsistent_evidence_isolated_to_one_case(self):
+        history = parse_history(REPO_ROOT / "coordination/experiment_history.jsonl")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for folder in ("experiments", "coordination", "reports"):
+                shutil.copytree(REPO_ROOT / folder, repo / folder)
+            path = repo / "reports/evaluation/exp_001_fresh_44fd36_candidate_metrics.json"
+            doc = json.loads(path.read_text())
+            path.unlink()
+            result = load_experiment_reviews(repo, history)
+            self.assertIn("error", result["exp_001"])
+            self.assertEqual(result["exp_002"]["decision"], "REJECT")
+            doc["metrics"]["primary"] += 0.1
+            path.write_text(json.dumps(doc))
+            self.assertIn("disagree", load_experiment_reviews(repo, history)["exp_001"]["error"])
 
     def test_render_escapes_script_closing_sequences(self):
         overview = collect_overview(REPO_ROOT, live_server=False)

@@ -23,6 +23,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.env_readiness import collect_env_readiness
+from tools.experiment_review import load_experiment_reviews
 
 from tools.orchestrator.artifact_store import artifact_stores_status
 from tools.orchestrator.backends import agent_backends_status
@@ -501,6 +502,55 @@ def run_quant_backtest_from_payload(
     }
 
 
+def _load_feedback_study(repo: Path) -> dict[str, Any] | None:
+    """Show only the latest published run, with its input protocol and source path."""
+    directory = repo / "artifacts" / "agent_value"
+    path = max(directory.glob("*/report.json"), default=None)
+    if path is None or not _is_within(path.resolve(), repo.resolve()):
+        return None
+    try:
+        from src.quant.benchmark_protocol import protocol_hash
+        from tools.agent_value_benchmark import ARMS, FEEDBACK, mean_available, paired_deltas, summarize_arms
+
+        report = load_json(path)
+        spec = report["protocol"]
+        if (report["study"] != "agent_marginal_value_4arm_benchmark"
+                or report["test_access"] is not False or spec["test_access"] is not False
+                or report["protocol_sha256"] != protocol_hash(spec)
+                or report["data_hash"] != spec["data_hash"]
+                or report["arm_summary"] != summarize_arms(report["per_round"])):
+            raise ValueError("Inconsistent benchmark evidence")
+        groups = []
+        for window in report["windows"]:
+            rows = [r for r in report["per_round"] if r["window_id"] == window["id"]]
+            seeds = [(i + 1, spec["first_seed"] + i) for i in range(spec["rounds"])]
+            if [(r["round"], r["seed"]) for r in rows] != seeds or summarize_arms(rows) != window["arm_summary"]:
+                raise ValueError("Incomplete window")
+            pairs = [paired_deltas(r)[FEEDBACK] for r in rows]
+            if (mean_available(pairs) != window["paired_contrasts"][FEEDBACK]
+                    or sum(p is not None for p in pairs) != window["matched_feedback_pairs"]):
+                raise ValueError("Unverified feedback comparison")
+            groups.append({
+                "id": window["id"], "arms": window["arm_summary"],
+                "pairs": window["matched_feedback_pairs"], "delta": window["paired_contrasts"][FEEDBACK],
+            })
+        if [g["id"] for g in groups] != [w["id"] for w in spec["windows"]]:
+            raise ValueError("Inconsistent dates")
+        if (mean_available([g["delta"] for g in groups]) != report["causal_contrasts"][FEEDBACK]
+                or sum(g["pairs"] for g in groups) != report["matched_feedback_pairs"]):
+            raise ValueError("Inconsistent feedback totals")
+        return {
+            "source": path.relative_to(repo).as_posix(), "commit_sha": report["commit_sha"],
+            "protocol_sha256": report["protocol_sha256"], "data_mode": spec["data_mode"],
+            "backend": spec["backend"], "budget": spec["budget"], "arms": list(ARMS),
+            "groups": [{"id": "全部窗口", "arms": report["arm_summary"],
+                        "pairs": report["matched_feedback_pairs"], "delta": report["causal_contrasts"][FEEDBACK]},
+                       *groups],
+        }
+    except (ImportError, CycleError, KeyError, TypeError, ValueError, AttributeError):
+        return {"error": "最新四组对照报告的协议或统计记录无法核验。", "source": str(path.relative_to(repo))}
+
+
 def _load_quant_overview(repo: Path) -> dict[str, Any]:
     """Load BOB-Quant task contract, protected hashes, and latest campaign summary."""
     contract_path = repo / "governance" / "quant_task_contract.json"
@@ -523,6 +573,9 @@ def _load_quant_overview(repo: Path) -> dict[str, Any]:
         "available_factors": available_factors,
         "test_access": False,
     }
+    comparison = repo / "reports" / "quant_evaluator_comparison.md"
+    if comparison.is_file() and comparison.resolve().is_relative_to(repo.resolve()):
+        out["evaluator_comparison"] = comparison.read_text(encoding="utf-8")
     if contract_path.is_file():
         try:
             out["contract"] = load_json(contract_path)
@@ -649,6 +702,8 @@ def collect_overview(repo: Path, *, live_server: bool = False) -> dict[str, Any]
         },
         "protected_files": protected,
         "experiments": experiments,
+        "reviews": load_experiment_reviews(repo, history),
+        "feedback_study": _load_feedback_study(repo),
         "quant": _load_quant_overview(repo),
         "interventions": interventions,
         "telemetry": telemetry,
@@ -722,9 +777,18 @@ def create_control_tower_server(
         def do_GET(self) -> None:  # noqa: N802
             try:
                 self._check_headers("GET")
-                if self.path in ("/", "/index.html"):
-                    overview = collect_overview(repo, live_server=True)
-                    body = render_dashboard_html(overview).encode("utf-8")
+                if self.path in ("/", "/index.html", "/demo"):
+                    if self.path == "/demo":
+                        from tools.research_demo import render_demo
+
+                        try:
+                            body = render_demo(repo).encode("utf-8")
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
+                            self._send_json(409, {"error": "Research evidence unavailable or inconsistent"})
+                            return
+                    else:
+                        overview = collect_overview(repo, live_server=True)
+                        body = render_dashboard_html(overview).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))

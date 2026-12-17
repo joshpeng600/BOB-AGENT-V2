@@ -7,15 +7,15 @@ from typing import Any
 
 import numpy as np
 
-from src.models.fm import FactorizationMachine
+from src.models import build_model
 
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
 
 def save_checkpoint(
     path: str | Path,
-    model: FactorizationMachine,
+    model: Any,
     *,
     config: dict[str, Any],
     epoch: int,
@@ -25,11 +25,10 @@ def save_checkpoint(
     destination.parent.mkdir(parents=True, exist_ok=True)
     metadata = {
         "format_version": FORMAT_VERSION,
-        "model_class": "FactorizationMachine",
-        "feature_dim": int(model.V.shape[0]),
-        "embedding_dim": int(model.V.shape[1]),
-        "learning_rate": model.learning_rate,
-        "l2": model.l2,
+        "model_name": model.checkpoint_model_name,
+        "model_params": {
+            **model.checkpoint_params, "learning_rate": model.learning_rate, "l2": model.l2,
+        },
         "config": config,
         "epoch": int(epoch),
         "best_metric": best_metric,
@@ -41,18 +40,24 @@ def save_checkpoint(
     )
 
 
-def load_checkpoint(path: str | Path) -> tuple[FactorizationMachine, dict[str, Any]]:
+def load_checkpoint(path: str | Path) -> tuple[Any, dict[str, Any]]:
     with np.load(Path(path), allow_pickle=False) as payload:
         metadata = json.loads(str(payload["metadata"].item()))
-        if metadata.get("format_version") != FORMAT_VERSION:
-            raise ValueError("unsupported checkpoint format_version")
-        if metadata.get("model_class") != "FactorizationMachine":
-            raise ValueError("checkpoint does not contain a FactorizationMachine")
-        model = FactorizationMachine(
-            feature_dim=int(metadata["feature_dim"]),
-            embedding_dim=int(metadata["embedding_dim"]),
-            learning_rate=float(metadata["learning_rate"]),
-            l2=float(metadata["l2"]),
-        )
+        version = metadata.get("format_version")
+        if version == FORMAT_VERSION:
+            name = metadata["model_name"]
+            params = metadata["model_params"]
+        elif version == 1 and metadata.get("model_class") == "FactorizationMachine":
+            # V1 also stamped NFM checkpoints as FM. The MLP state identifies them.
+            params = {k: metadata[k] for k in ("feature_dim", "embedding_dim", "learning_rate", "l2")}
+            if "H1" in payload.files:
+                name = "neural_fm"
+                params["hidden_dim"] = payload["H1"].shape[1]
+            else:
+                name = "factorization_machine"
+                params["optimizer_mode"] = "sparse" if "step_count" in payload.files else "dense"
+        else:
+            raise ValueError("unsupported checkpoint format or model class")
+        model = build_model(name, **params)
         model.load_state_dict({name: payload[name] for name in payload.files if name != "metadata"})
     return model, metadata

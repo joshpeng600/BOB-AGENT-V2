@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实验复核试用 · BOB Control Tower</title>
+<style>
+:root{font-family:system-ui,-apple-system,"PingFang SC",sans-serif;color:#1b283c;background:#f3f5f8;line-height:1.55}
+*{box-sizing:border-box}body{margin:0}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 4vw;background:#14243a;color:#fff}
+header strong{letter-spacing:.04em}#progress{font-size:14px;color:#d3e3f3}main{max-width:1520px;margin:auto;padding:24px 3vw}
+.box,form,.evidence{background:#fff;border:1px solid #d7dfe9;border-radius:14px;padding:24px}
+.box{max-width:650px;margin:7vh auto;padding:clamp(22px,4vw,46px)}
+h1,h2{line-height:1.35;margin:0 0 14px}h1{font-size:clamp(23px,3vw,32px)}h2{font-size:18px}
+p{margin:10px 0 18px}small,.muted{color:#566881;font-size:14px}li{margin:8px 0}
+button,select,input{font:inherit;border:1px solid #c1cbd8;border-radius:8px;padding:10px;color:inherit;background:#fff;max-width:100%}
+button{background:#1459a4;border:0;color:#fff;font-weight:600;cursor:pointer;padding:12px 22px}button:disabled{opacity:.6}
+button:hover{background:#104376}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #73b2ec;outline-offset:2px}
+label{display:block;font-size:14px;font-weight:550;margin:13px 0}select,input:not([type=checkbox]){width:100%;margin-top:5px;font-weight:400;font-size:15px}
+input[type=checkbox]{vertical-align:middle}.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,375px);align-items:start;gap:18px}
+.evidence{padding:0;overflow:hidden}iframe{display:block;border:0;width:100%;height:calc(100vh - 170px);min-height:540px}
+.title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.title h1{margin:0;font-size:22px}#timer{font:600 18px ui-monospace,monospace;color:#155797}
+#error{color:#a72b2b;font-size:14px}form button{width:100%}#error:empty{display:none}
+.result{padding:16px 0;border-top:1px solid #d7dfe9}.result strong{color:#164778}
+@media(max-width:820px){.grid{grid-template-columns:1fr}iframe{height:50vh;min-height:300px}header{font-size:13px}.box{margin:3vh auto}main{padding:16px}}
+</style>
+</head>
+<body>
+<header><strong>BOB · Control Tower</strong><span id="progress">实验复核试用</span></header>
+<main>
+<div id="welcome" class="box" hidden>
+  <h1 id="heading">两次实验复核</h1>
+  <p id="instruction"></p>
+  <ul><li>找出实验变量和最终决策，核对两项门槛。</li>
+  <li>填写主指标变化与独立评估的代码提交号。所有材料都在题目里，可以复制。</li>
+  <li>点击开始后计时，提交即停。两题之间可以休息。</li></ul>
+  <p class="muted">两题交完后显示结果，答题记录只保存在本机项目目录。刷新页面会保留当前计时。</p>
+  <button id="start" type="button">开始第一题</button>
+</div>
+<section id="active" hidden>
+  <div class="title"><h1 id="caseTitle"></h1><time id="timer">00:00</time></div>
+  <div class="grid"><div class="evidence"><iframe title="实验复核资料" id="material"></iframe></div>
+  <form id="answers">
+    <h2>记录你的判断</h2>
+    <label>本次改变了什么？
+      <select name="variable" required><option value="">请选择</option><option value="model">模型家族</option><option value="negatives">每个正例的负样本数</option><option value="seed">随机种子</option><option value="objective">训练目标函数</option></select>
+    </label>
+    <label>最终决策是什么？
+      <select name="decision" required><option value="">请选择</option><option value="KEEP">接受候选</option><option value="REJECT">拒绝候选</option></select>
+    </label>
+    <label>候选通过了哪些门槛？
+      <select name="reason" required><option value="">请选择</option><option value="gain">仅增益门槛</option><option value="floor">仅绝对门槛</option><option value="both">两项都通过</option><option value="neither">两项都未通过</option></select>
+    </label>
+    <label>主指标变化（候选减基线）
+      <input name="delta" autocomplete="off" required placeholder="保留至少 6 位小数，带正负号">
+    </label>
+    <label>独立评估的提交号
+      <input name="evaluation_commit" pattern="[0-9a-fA-F]{7,40}" maxlength="40" autocomplete="off" required placeholder="评估提交 SHA 的前 7 位或完整值">
+    </label>
+    <label><input type="checkbox" name="help_requested"> 本题向他人求助过</label>
+    <button type="submit" id="submit">提交本题</button>
+  </form></div>
+</section>
+<section id="done" class="box" hidden><h1>本轮复核完成</h1><div id="results"></div>
+<p class="muted">记录已保存在本机，可以关闭页面。</p></section>
+<p id="error" role="alert"></p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let current, ticker;
+const duration = ms => (ms/1000).toFixed(1) + " 秒";
+function render(state) {
+  current = state;
+  clearInterval(ticker);
+  el("progress").textContent = state.participant + (state.owner ? " · 负责人试用" : " · 复核试用") + "　" + Math.min(2,state.step + 1) + " / 2";
+  el("welcome").hidden = state.step === 2 || !!state.experiment;
+  el("active").hidden = !state.experiment;
+  el("done").hidden = state.step !== 2;
+  if (state.tasks) {
+    const fields = {variable:"实验变量",decision:"最终决策",threshold:"门槛",delta:"主指标变化",evaluation_commit:"评估提交"};
+    const total = state.tasks.reduce((n,t)=>n+t.elapsed_ms,0);
+    const correct = state.tasks.filter(t=>t.correct).length;
+    el("material").src = "about:blank";
+    el("results").textContent = "两题共用 " + duration(total) + "，完整答对 " + correct + " / 2 题。";
+    for (const [index,t] of state.tasks.entries()) {
+      const row = document.createElement("div");
+      row.className = "result";
+      const missed = Object.keys(fields).filter(k=>!t.checks[k]).map(k=>fields[k]);
+      row.textContent = (t.interface === "documents" ? "原始资料" : "Control Tower") + " · " + t.experiment_id + " · " +
+        duration(t.elapsed_ms) + " · " + (missed.length ? "需复核 " + missed.join("、") : "全部正确");
+      const a = state.solutions?.[index];
+      if (a) {
+        const detail = document.createElement("details");
+        const label = document.createElement("summary");
+        label.textContent = "查看判定依据";
+        const why = document.createElement("p");
+        const change = a.variable === "objective" ? "训练目标函数" : "每个正例的负样本数";
+        const decision = a.decision === "KEEP" ? "接受候选" : "拒绝候选";
+        const compare = (x,y) => x.toFixed(6) + (x > y ? " > " : " ≤ ") + y.toFixed(6);
+        why.textContent = change + "，" + decision + "。主指标变化 " + compare(a.delta,a.minimum_gain) +
+          "（增益门槛），候选主指标 " + compare(a.primary,a.absolute_floor) +
+          "（绝对门槛）。独立评估提交 " + a.evaluation_commit.slice(0,12) + "。";
+        detail.append(label,why);
+        row.append(detail);
+      }
+      el("results").append(row);
+    }
+  } else if (state.experiment) {
+    el("answers").reset();
+    el("caseTitle").textContent = state.experiment + (state.step ? " · Control Tower 实验复核" : " · README 与原始证据");
+    el("material").src = "/evidence#review/" + state.experiment;
+    el("submit").textContent = state.step ? "提交并查看结果" : "提交第一题";
+    const initial = performance.now() - state.elapsed_ms;
+    function tick() {
+      const seconds = Math.floor((performance.now() - initial) / 1000);
+      el("timer").textContent = [Math.floor(seconds/60), seconds%60].map(v=>String(v).padStart(2,"0")).join(":");
+    }
+    tick();
+    ticker = setInterval(tick,500);
+  } else {
+    el("material").src = "about:blank";
+    el("heading").textContent = state.step ? "第一题已提交" : "两次实验复核";
+    el("instruction").textContent = state.step ? "第二题用 Control Tower 复核另一个实验，填写相同的五项判断。" : "第一题使用 README 和原始文件，第二题使用 Control Tower。每题对应一个不同的实验。";
+    el("start").textContent = state.step ? "开始第二题" : "开始第一题";
+  }
+  window.scrollTo(0,0);
+}
+async function request(action, answers={}) {
+  el("start").disabled = el("submit").disabled = true;
+  el("error").textContent = "";
+  try {
+    const response = action ? await fetch("/task",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action,step:current.step,...answers})}) : await fetch("/state");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    render(data);
+  } catch (err) {
+    el("error").textContent = err.message;
+  } finally {
+    el("start").disabled = el("submit").disabled = false;
+  }
+}
+el("start").onclick = () => request("start");
+el("answers").onsubmit = event => {
+  event.preventDefault();
+  const answers = Object.fromEntries(new FormData(event.target));
+  answers.help_requested = answers.help_requested === "on";
+  answers.delta = answers.delta.trim().replace("−","-");
+  request("submit",answers);
+};
+request();
+</script>
+</body>
+</html>

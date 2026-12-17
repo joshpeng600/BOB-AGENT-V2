@@ -33,6 +33,8 @@ class FactorizationMachine:
 
     VALID_OPTIMIZER_MODES = ("dense", "sparse")
 
+    checkpoint_model_name = "factorization_machine"
+
     def __init__(
         self,
         feature_dim: int,
@@ -52,6 +54,11 @@ class FactorizationMachine:
         self.V = rng.normal(0, 0.01, (feature_dim, embedding_dim)).astype(np.float32)
         self.W = np.zeros(feature_dim, dtype=np.float32)
         self.b = np.float32(0.0)
+        self.checkpoint_params = {
+            "feature_dim": int(feature_dim),
+            "embedding_dim": int(embedding_dim),
+            "optimizer_mode": optimizer_mode,
+        }
         self.learning_rate = float(learning_rate)
         self.l2 = float(l2)
         self.optimizer_mode = optimizer_mode

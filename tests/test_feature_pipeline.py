@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -156,6 +157,16 @@ class FeaturePipelineTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(enc_orig_full["train"][0], enc_valid_flip["train"][0])
         np.testing.assert_array_equal(enc_orig_full["valid"][0], enc_valid_flip["valid"][0])
+
+    def test_rolling_features_compute_one_window_per_unique_train_date(self):
+        splits = _sample_splits()
+        splits["train"] *= 4
+        names = ("video_recent_3d_popularity_bucket", "author_recent_3d_long_view_rate_bucket")
+        with patch("src.data.feature_pipeline._previous_calendar_dates",
+                   wraps=_previous_calendar_dates) as windows:
+            encoded, _ = encode_splits(splits, names)
+        self.assertEqual(windows.call_count, len({row[0] for row in splits["train"]}))
+        np.testing.assert_array_equal(encoded["train"][0][:6], encoded["train"][0][6:12])
 
 
 if __name__ == "__main__":

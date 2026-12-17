@@ -179,6 +179,11 @@ def encode_splits(
         else None
     )
 
+    rolling_features = {"video_recent_3d_popularity_bucket", "author_recent_3d_long_view_rate_bucket"}
+    previous_dates = {}
+    if causal is not None and selected_set.intersection(rolling_features):
+        previous_dates = {d: _previous_calendar_dates(d) for d in causal["prefix_prior"]}
+
     def extract_raw(row: Sequence[Any], *, is_train: bool) -> list[str]:
         d = int(row[0])
         uid = row[1]
@@ -258,7 +263,7 @@ def encode_splits(
                 assert causal is not None
                 key = str(vid)
                 window_dates = (
-                    _previous_calendar_dates(d, days=3)
+                    previous_dates[d]
                     if is_train
                     else causal["valid_recent_dates"]
                 )
@@ -271,7 +276,7 @@ def encode_splits(
                 assert causal is not None
                 key = str(aid)
                 window_dates = (
-                    _previous_calendar_dates(d, days=3)
+                    previous_dates[d]
                     if is_train
                     else causal["valid_recent_dates"]
                 )

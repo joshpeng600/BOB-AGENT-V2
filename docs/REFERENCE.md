@@ -36,21 +36,10 @@ See [Architecture](ARCHITECTURE.md) for the role and evidence boundaries.
 
 ## Recorded V1 ranking decisions
 
-V2 replays the two V1 decisions in Control Tower. The task ranks items within each user. GAUC and nDCG@5 are combined as their
-arithmetic mean (the primary metric), and a candidate must beat its approved
-baseline by strictly more than `0.002`.
-
-| Experiment | Single scientific change | Baseline primary | Candidate primary | Delta | Decision | Champion after decision |
-| --- | --- | ---: | ---: | ---: | --- | --- |
-| `exp_001` | pointwise BCE → same-user BPR | 0.601468756352959 | 0.603871007132627 | +0.0024022507796679 | ACCEPT / KEEP | `exp_001` |
-| `exp_002` | BPR negatives per positive: 1 → 2 | 0.603871007132627 | 0.6032604702292279 | -0.0006105369033990726 | REJECT | `exp_001` |
-
-The trajectory is the product story: the system found a valid improvement, then
-rejected a plausible but regressing follow-up and retained the verified champion.
-The numbers above come from committed, independent E valid-only evidence:
-[exp_001](../coordination/inbox/E/exp_001_fresh_44fd36_evaluation_result.md) and
-[exp_002](../coordination/inbox/E/exp_002_evaluation_result.md). Quarantined PR #25
-evidence is not used.
+See the [recorded ranking decisions](../README.md#verified-experiment-trajectory) and
+the independent validation reports for [exp_001](../coordination/inbox/E/exp_001_fresh_44fd36_evaluation_result.md)
+and [exp_002](../coordination/inbox/E/exp_002_evaluation_result.md). Only the fresh
+exp_001 comparison entered the decision.
 
 ## Agent-cycle interface
 

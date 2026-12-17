@@ -25,9 +25,23 @@ The [exporter](tools/research_demo.py) builds one standalone HTML file from trac
 | Can the planners complete a fair comparison? | With constrained JSON, revised prompts and deduplication, matched pairs rose from **0/6 to 6/6**. Total tokens fell **33.9%** under the same budget. | [Before](reports/quant_feedback_development.md) · [After](reports/quant_structured_comparison.md) |
 | Did feedback help? | Across three retrospective windows, the adaptive planner scored **0.1567 lower** in mean outer net Sharpe than sequential search without feedback. It used **33.8% more tokens**. | [Four planners and three ablations](reports/quant_coverage_ablation.md) |
 | What changed the rule portfolio? | On 25 ETFs, net Sharpe went from **−1.795 to +0.423** and max drawdown from **19.61% to 6.02%**. A 2×2 study attributed **48.49%** of the Sharpe change to signal choice and **51.51%** to portfolio controls. | [Evaluator audit](reports/quant_evaluator_comparison.md) · [Attribution](reports/quant_attribution_2x2.json) |
-| Why reject a plausible follow-up? | Same-user BPR improved the ranking score by **0.002402**. Doubling the number of negatives then reduced it by **0.000611**. V2 replays both V1 decisions against their original thresholds. | [Accepted](coordination/inbox/E/exp_001_fresh_44fd36_evaluation_result.md) · [Rejected](coordination/inbox/E/exp_002_evaluation_result.md) |
 
 The quant rule study and the planner comparison use different selection procedures. The rule result is a historical, three-fold development backtest with T+1 execution and 10 bps one-way costs. The two planner seeds share each market window. These results do not establish live performance. The official holdout stays locked.
+
+## Verified experiment trajectory
+
+V2 replays the two V1 decisions in Control Tower. The task ranks items within each user. GAUC and nDCG@5 are combined as their
+arithmetic mean (the primary metric), and a candidate must beat its approved
+baseline by strictly more than `0.002`.
+
+| Experiment | Single scientific change | Baseline primary | Candidate primary | Delta | Decision | Champion after decision |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `exp_001` | pointwise BCE → same-user BPR | 0.601468756352959 | 0.603871007132627 | +0.0024022507796679 | ACCEPT / KEEP | `exp_001` |
+| `exp_002` | BPR negatives per positive: 1 → 2 | 0.603871007132627 | 0.6032604702292279 | -0.0006105369033990726 | REJECT | `exp_001` |
+
+The trajectory comes from V1's independent validation records. Review the
+[accepted change](coordination/inbox/E/exp_001_fresh_44fd36_evaluation_result.md) and
+[rejected follow-up](coordination/inbox/E/exp_002_evaluation_result.md) in the demo's **Ranking review** tab.
 
 ## What changed in V2
 

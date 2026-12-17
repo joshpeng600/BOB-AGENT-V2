@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BOB-Agent V2 · Research review</title>
+<style>
+:root{--ink:#132e32;--muted:#536971;--teal:#006c59;--mint:#a5f4ce;--line:#d9e3df;--navy:#324f71;--rust:#b2442d;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;background:#f3f6f3}
+button,a{font:inherit;cursor:pointer;color:inherit;text-decoration:none;border:0;background:none}
+button{padding:0}button:hover,a:hover{color:var(--teal);text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:3px solid #ed973f;outline-offset:3px}
+h1,h2,h3,p{margin:0}h1{text-wrap:balance;font-size:clamp(30px,3.2vw,42px);font-weight:650;line-height:1.2;letter-spacing:-.035em;margin:10px 0}
+h2{font-weight:630;font-size:19px;line-height:1.35;letter-spacing:-.02em}p{color:var(--muted)}
+.wrap{width:min(1110px,92%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}
+header .wrap,nav,.brand,.actions,.row,.tabs,.split,footer,.kicker{display:flex;align-items:center}
+header .wrap,.row,footer,.split{justify-content:space-between;gap:14px}
+header .wrap{min-height:76px}
+.brand{gap:10px;flex:none;font-weight:700;font-size:21px;letter-spacing:-.045em}
+.brand b{font:600 12px var(--mono);color:var(--teal);letter-spacing:0;border:1px solid #bad8ca;border-radius:5px;padding:3px 5px}
+nav{gap:26px;height:76px;font-weight:550;color:var(--muted)}
+nav a{display:grid;height:100%;align-items:center;border-bottom:3px solid transparent;padding:3px 2px 0}
+nav a[aria-current]{color:var(--teal);border-color:currentColor}
+.actions{gap:17px;font-size:14px}
+.actions button:last-child,dialog button{border:1px solid var(--line);padding:6px 12px;border-radius:7px}
+main{padding:38px 0 0}
+.kicker,small,.eyebrow{font:600 11px/1.5 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--teal)}
+.kicker{gap:10px}.kicker:before{content:"";background:var(--teal);width:23px;height:2px}
+.intro{max-width:850px;font-size:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1.87fr) minmax(0,1fr);gap:18px;margin-top:26px}
+.panel{background:white;border:1px solid var(--line);border-radius:16px;padding:25px 27px;min-width:0}
+.focus{position:relative;background:#103c3b;color:white;overflow:hidden;border-color:transparent;display:flex;flex-direction:column;align-items:start;justify-content:center;gap:12px}
+.focus:before{content:"";position:absolute;width:170px;height:170px;top:-30px;right:-20px;background:radial-gradient(#84ebc457 1.2px,transparent 1.3px) 0 0 / 12px 12px;mask-image:linear-gradient(220deg,#000,transparent 78%)}
+.focus .eyebrow{color:var(--mint);font-size:12px;letter-spacing:.05em}
+.big{font:500 clamp(36px,4vw,53px)/1.1 var(--mono);letter-spacing:-.06em;color:var(--mint)}
+.focus h2{font-size:18px}.focus p{color:#d1e3df;font-size:14px;line-height:1.72}
+.focus .rule{align-self:stretch;height:1px;background:#ffffff30;margin:3px 0}
+.tabs{gap:2px;background:#f0f4f2;border-radius:8px;padding:3px;font-size:12px;color:#43575a}
+.tabs button{border-radius:6px;padding:6px 9px;font-weight:530;white-space:nowrap}
+.tabs button[aria-pressed=true]{background:white;color:var(--teal);box-shadow:0 1px 3px #102d301f}
+.meta{font-size:13px;color:var(--muted);line-height:1.55}
+.chart{margin:20px 0 15px;--zero:70%;--name:133px}
+.bar{display:grid;grid-template-columns:var(--name) minmax(0,1fr) 81px;align-items:center;gap:12px;min-height:47px;font-size:14px;font-weight:530}
+.track{height:100%;display:flex;align-items:center;position:relative;background:linear-gradient(to right,#ecf0ef 1px,transparent 1px) 0 0/20% 100%}
+.track:after{content:"";position:absolute;width:1px;background:#728383;top:0;bottom:0;left:var(--zero)}
+.track i{position:absolute;height:20px;background:var(--color);border-radius:3px}
+.num,td:not(:first-child),output{font-family:var(--mono);letter-spacing:-.025em;text-align:right}
+.axis{position:relative;height:20px;margin:4px 93px 0 calc(var(--name) + 12px);font:11px var(--mono);color:var(--muted)}
+.axis span{position:absolute;transform:translateX(-50%)}
+.lower{margin-top:18px;display:grid;grid-template-columns:1fr 1.21fr;gap:18px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px;margin:14px 0}
+th,td{border-bottom:1px solid #e6edea;padding:10px 4px;line-height:1.35}
+th{font-weight:500;font-size:12px;color:var(--muted)}th:not(:first-child){text-align:right}td:first-child,th:first-child{padding-left:0}
+td:last-child,th:last-child{padding-right:0}
+.good{color:var(--teal);font-weight:600}.bad{color:var(--rust);font-weight:600}
+figure{margin:20px 0 0}.trend{width:100%;display:block;touch-action:pan-y}
+input{display:block;accent-color:var(--teal);width:100%;margin:6px auto 14px}
+.legend{font-size:13px;display:flex;gap:15px;align-items:center;flex-wrap:wrap}
+.dot{height:9px;width:9px;display:inline-block;margin-right:6px;border-radius:50%;background:var(--navy)}.dot.best{background:var(--teal)}
+output{font-size:13px;margin-left:auto}
+.ratio{margin:22px 0 15px;border-radius:6px;overflow:hidden;color:white;font:500 16px var(--mono);display:flex}
+.ratio span{background:var(--teal);text-align:center;padding:11px 0}.ratio span+span{background:var(--navy)}
+.steps{margin-top:18px;display:grid;gap:0;grid-template-columns:repeat(4,1fr)}
+.steps div{padding:0 18px;border-left:1px solid var(--line)}
+.steps div:first-child{padding-left:0;border:0}.steps strong{display:block;margin:6px 0}
+footer{font-size:12px;color:var(--muted);padding:24px 0 30px}
+footer button{font-weight:600;color:var(--teal)}
+dialog{padding:26px;color:inherit;width:min(620px,94vw);border:none;border-radius:16px;box-shadow:0 16px 65px #0002}
+dialog::backdrop{background:#0c272986}dialog article{margin-top:17px;overflow-wrap:anywhere}
+dialog code{font:12px/1.5 var(--mono);display:block;color:var(--muted)}dialog p{font-size:14px;margin-top:15px}
+@media(max-width:950px){.grid{grid-template-columns:1.6fr 1fr}.panel{padding:21px}.row{flex-wrap:wrap}.chart{--name:110px}.bar{font-size:13px}nav{gap:14px}.lower{grid-template-columns:1fr 1fr}}
+@media(max-width:790px){
+  header .wrap{flex-wrap:wrap;gap:5px;padding-top:14px}.brand{font-size:19px}.actions{gap:12px}
+  nav{order:3;width:100%;height:49px;gap:20px;font-size:14px}.wrap{width:min(94%,620px)}
+  .grid,.lower{grid-template-columns:1fr;gap:12px;margin-top:16px}.steps{grid-template-columns:1fr 1fr;gap:20px 0}
+  .steps div:nth-child(odd){border:none;padding-left:0}main{padding-top:26px}.focus{gap:8px}.intro{font-size:14px}
+}
+@media(max-width:510px){
+  .wrap{width:92%}.panel{padding:17px}.brand{gap:7px}.actions{gap:10px;font-size:13px}.actions button:last-child{padding:5px 8px}
+  .bar{font-size:12px;gap:6px;grid-template-columns:var(--name) minmax(0,1fr) 65px}
+  .chart{--name:85px}.axis{margin:4px 71px 0 calc(var(--name) + 6px)}.tabs{font-size:11px}
+  .tabs button{padding:6px 7px}table{font-size:12px}th{font-size:11px}.meta{font-size:12px}
+  .steps{grid-template-columns:1fr}.steps div{border:0;padding:0}h2{font-size:17px}
+  footer{flex-wrap:wrap}.legend{gap:8px;font-size:12px}output{margin-left:0}
+  nav{gap:13px;font-size:13px}.row{gap:9px}.num{letter-spacing:-.05em}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg width="33" height="33" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#0e403c"/>
+        <path d="M9 8h12a5 5 0 0 1 0 10H9z" fill="#a5f4ce"/>
+        <path d="M9 21h15a4 4 0 0 1 0 8H9z" fill="#fff"/>
+        <circle cx="20" cy="13" r="2.3" fill="#0e403c"/>
+      </svg>
+      BOB-Agent <b>V2</b>
+    </div>
+    <nav></nav>
+    <div class="actions"><button id="lang"></button><button id="open"></button></div>
+  </div>
+</header>
+<div class="wrap">
+  <main id="view"></main>
+  <footer><span id="scope"></span><button id="sources"></button></footer>
+</div>
+<dialog aria-labelledby="title">
+  <div class="row"><h2 id="title"></h2><button id="close"></button></div>
+  <p id="explain"></p><section id="digest"></section>
+</dialog>
+<noscript>请启用 JavaScript 查看本地交互报告。 Enable JavaScript to view the offline report.</noscript>
+<script type="application/json" id="snapshot">{"agent":{"scores":[[-2.776671,-0.184212,-0.179981,-0.33667,-0.156688],[-2.185838,-2.48197,-2.48197,-2.48197,0.0],[-3.83563,0.654997,0.844126,0.370951,-0.473175],[-2.308546,1.274335,1.097901,1.10101,0.00311]],"tokens":[0,9916,46798,62613],"calls":[0,6,42,42],"reliability":[["0/6","6/6"],["11/21","21/21"],["192362","127099"]],"ablations":[["0/6","0/6",null],["6/6","6/6",-0.634085],["6/6","6/6",-0.156688]]},"quant":{"grid":[[-1.794542,-0.014892,0.196145,0.378016],[-0.987972,-0.003353,0.097876,0.172315],[-1.055028,0.020194,0.091799,0.292672],[0.423411,0.026153,0.060192,0.094723]],"curve":[["2023-01-04",0.997134,0.993934],["2023-01-05",0.995779,0.997844],["2023-01-06",0.991942,0.989786],["2023-01-09",0.989946,0.989194],["2023-01-10",0.989176,0.984807],["2023-01-11",0.986541,0.97835],["2023-01-12",0.990204,0.977359],["2023-01-13",0.991662,0.974989],["2023-01-17",0.991607,0.974881],["2023-01-18",0.987691,0.977464],["2023-01-19",0.991201,0.983768],["2023-01-20",0.992055,0.97555],["2023-01-23",0.994876,0.968845],["2023-01-24",0.993797,0.967922],["2023-01-25",0.994359,0.966097],["2023-01-26",0.998435,0.963132],["2023-01-27",1.004718,0.963128],["2023-01-30",0.998793,0.958219],["2023-01-31",1.000093,0.960859],["2023-02-01",1.007575,0.956224],["2023-02-02",1.024967,0.96064],["2023-02-03",1.022816,0.9585],["2023-02-06",1.017312,0.962026],["2023-02-07",1.01904,0.966362],["2023-02-08",1.014932,0.963027],["2023-02-09",1.014095,0.960559],["2023-02-10",1.004515,0.969231],["2023-02-13",1.006998,0.968788],["2023-02-14",1.009076,0.96952],["2023-02-15",1.013446,0.973361],["2023-02-16",1.008471,0.971261],["2023-02-17",1.006644,0.969502],["2023-02-21",0.996813,0.973512],["2023-02-22",1.001097,0.973077],["2023-02-23",1.000217,0.971919],["2023-02-24",0.998761,0.976632],["2023-02-27",1.002121,0.975015],["2023-02-28",1.000632,0.973683],["2023-03-01",0.996695,0.971783],["2023-03-02",0.996421,0.97488],["2023-03-03",0.995232,0.970037],["2023-03-06",0.997532,0.972161],["2023-03-07",0.998084,0.975043],["2023-03-08",0.995152,0.973151],["2023-03-09",0.998923,0.975795],["2023-03-10",1.007621,0.971623],["2023-03-13",1.010552,0.967537],["2023-03-14",1.003559,0.97011],["2023-03-15",1.019868,0.966111],["2023-03-16",1.012924,0.966396],["2023-03-17",1.03346,0.963403],["2023-03-20",1.024913,0.965265],["2023-03-21",1.01489,0.968005],["2023-03-22",1.028781,0.967447],["2023-03-23",1.036123,0.967319],["2023-03-24",1.030219,0.967779],["2023-03-27",1.017018,0.970537],["2023-03-28",1.016561,0.970176],["2023-03-29",1.012265,0.96413],["2023-03-30",1.013341,0.959842],["2023-03-31",1.009901,0.954858],["2023-04-03",1.002014,0.959222],["2023-04-04",1.012297,0.957817],["2023-04-05",1.014666,0.964059],["2023-04-06",1.013801,0.962243],["2023-04-10",1.009399,0.961378],["2023-04-11",1.006116,0.960324],["2023-04-12",1.007715,0.962229],["2023-04-13",1.008479,0.960388],["2023-04-14",1.009386,0.961579],["2023-04-17",1.002909,0.958842],["2023-04-18",1.002899,0.957478],["2023-04-19",1.001393,0.957654],["2023-04-20",0.99657,0.958244],["2023-04-21",0.996258,0.958832],["2023-04-24",0.996813,0.960127],["2023-04-25",0.988375,0.962236],["2023-04-26",0.980746,0.957071],["2023-04-27",0.979336,0.954928],["2023-04-28",0.977855,0.95494],["2023-05-01",0.976699,0.959989],["2023-05-02",0.973834,0.95502],["2023-05-03",0.979296,0.952062],["2023-05-04",0.981518,0.948754],["2023-05-05",0.972219,0.946086],["2023-05-08",0.972138,0.945869],["2023-05-09",0.96991,0.946145],["2023-05-10",0.970092,0.94257],["2023-05-11",0.972994,0.939808],["2023-05-12",0.973291,0.942923],["2023-05-15",0.968332,0.943187],["2023-05-16",0.972187,0.943156],["2023-05-17",0.967574,0.943751],["2023-05-18",0.972126,0.947946],["2023-05-19",0.969955,0.95039],["2023-05-22",0.970745,0.948336],["2023-05-23",0.964571,0.94655],["2023-05-24",0.962497,0.946495],["2023-05-25",0.969262,0.94975],["2023-05-26",0.973301,0.952942],["2023-05-30",0.975683,0.950836],["2023-05-31",0.97477,0.947117],["2023-06-01",0.975874,0.950249],["2023-06-02",0.981164,0.955484],["2023-06-05",0.979048,0.954681],["2023-06-06",0.98091,0.951886],["2023-06-07",0.980133,0.947397],["2023-06-08",0.977339,0.951571],["2023-06-09",0.978729,0.953908],["2023-06-12",0.984224,0.958938],["2023-06-13",0.98756,0.95904],["2023-06-14",0.985634,0.956804],["2023-06-15",0.985609,0.959658],["2023-06-16",0.981435,0.959425],["2023-06-20",0.979661,0.956506],["2023-06-21",0.976437,0.95386],["2023-06-22",0.980636,0.95741],["2023-06-23",0.975487,0.955379],["2023-06-26",0.970433,0.952603],["2023-06-27",0.980115,0.956096],["2023-06-28",0.978073,0.954541],["2023-06-29",0.983881,0.957783],["2023-06-30",0.984534,0.962014],["2023-07-03",0.987429,0.963699],["2023-07-05",0.983328,0.960916],["2023-07-06",0.982916,0.957711],["2023-07-07",0.978573,0.957826],["2023-07-10",0.977887,0.958993],["2023-07-11",0.979663,0.962553],["2023-07-12",0.973824,0.964331],["2023-07-13",0.972514,0.965191],["2023-07-14",0.970056,0.964418],["2023-07-17",0.967343,0.966131],["2023-07-18",0.970083,0.969259],["2023-07-19",0.967489,0.967771],["2023-07-20",0.963349,0.969174],["2023-07-21",0.962171,0.967665],["2023-07-24",0.965586,0.969676],["2023-07-25",0.965617,0.971435],["2023-07-26",0.964298,0.972791],["2023-07-27",0.96262,0.970795],["2023-07-28",0.962675,0.972159],["2023-07-31",0.965896,0.974441],["2023-08-01",0.965639,0.974721],["2023-08-02",0.961216,0.969457],["2023-08-03",0.968614,0.971104],["2023-08-04",0.967615,0.969035],["2023-08-07",0.967754,0.971212],["2023-08-08",0.965948,0.967389],["2023-08-09",0.966771,0.965864],["2023-08-10",0.967647,0.967109],["2023-08-11",0.970168,0.9685],["2023-08-14",0.969575,0.968352],["2023-08-15",0.9671,0.962607],["2023-08-16",0.967672,0.960945],["2023-08-17",0.970551,0.962292],["2023-08-18",0.970607,0.961924],["2023-08-21",0.969313,0.965721],["2023-08-22",0.96643,0.962853],["2023-08-23",0.959296,0.961431],["2023-08-24",0.960247,0.961507],["2023-08-25",0.959581,0.962451],["2023-08-28",0.956889,0.962909],["2023-08-29",0.95302,0.961974],["2023-08-30",0.952135,0.961814],["2023-08-31",0.955274,0.96195],["2023-09-01",0.954308,0.964917],["2023-09-05",0.958026,0.965873],["2023-09-06",0.956354,0.964262],["2023-09-07",0.95139,0.961092],["2023-09-08",0.951497,0.961043],["2023-09-11",0.949019,0.961333],["2023-09-12",0.949789,0.960597],["2023-09-13",0.951199,0.960192],["2023-09-14",0.950573,0.957191],["2023-09-15",0.947995,0.958631],["2023-09-18",0.948422,0.962094],["2023-09-19",0.94851,0.963369],["2023-09-20",0.945598,0.96101],["2023-09-21",0.945237,0.966061],["2023-09-22",0.945317,0.968689],["2023-09-25",0.947646,0.970122],["2023-09-26",0.949702,0.971946],["2023-09-27",0.953129,0.974705],["2023-09-28",0.948721,0.974762],["2023-09-29",0.9459,0.970769],["2023-10-02",0.94894,0.974919],["2023-10-03",0.951754,0.978219],["2023-10-04",0.942793,0.973652],["2023-10-05",0.941435,0.973702],["2023-10-06",0.940587,0.977995],["2023-10-09",0.934448,0.978404],["2023-10-10",0.930394,0.976639],["2023-10-11",0.925104,0.973016],["2023-10-12",0.927324,0.978788],["2023-10-13",0.921757,0.979038],["2023-10-16",0.916771,0.978513],["2023-10-17",0.91552,0.978966],["2023-10-18",0.920711,0.981018],["2023-10-19",0.930646,0.986517],["2023-10-20",0.928311,0.986391],["2023-10-23",0.925334,0.98879],["2023-10-24",0.920057,0.986595],["2023-10-25",0.919876,0.987704],["2023-10-26",0.918152,0.978748],["2023-10-27",0.919446,0.984991],["2023-10-30",0.915992,0.986834],["2023-10-31",0.91246,0.984627],["2023-11-01",0.91245,0.9854],["2023-11-02",0.907049,0.97923],["2023-11-03",0.901659,0.978987],["2023-11-06",0.897167,0.978764],["2023-11-07",0.899514,0.981973],["2023-11-08",0.902154,0.981124],["2023-11-09",0.904025,0.982516],["2023-11-10",0.899032,0.983243],["2023-11-13",0.895194,0.983037],["2023-11-14",0.888879,0.980616],["2023-11-15",0.887226,0.982343],["2023-11-16",0.887926,0.983901],["2023-11-17",0.884017,0.982758],["2023-11-20",0.886333,0.983181],["2023-11-21",0.881834,0.983541],["2023-11-22",0.883811,0.984107],["2023-11-24",0.883872,0.98461],["2023-11-27",0.883262,0.985407],["2023-11-28",0.881591,0.987404],["2023-11-29",0.882025,0.986145],["2023-11-30",0.882446,0.984726],["2023-12-01",0.885343,0.987278],["2023-12-04",0.884553,0.981521],["2023-12-05",0.885216,0.981687],["2023-12-06",0.887486,0.981909],["2023-12-07",0.887131,0.984821],["2023-12-08",0.885745,0.983678],["2023-12-11",0.887024,0.983615],["2023-12-12",0.891131,0.985748],["2023-12-13",0.89427,0.986053],["2023-12-14",0.896171,0.985646],["2023-12-15",0.894851,0.98644],["2023-12-18",0.892227,0.987582],["2023-12-19",0.891905,0.988829],["2023-12-20",0.889318,0.98368],["2023-12-21",0.889143,0.987623],["2023-12-22",0.889258,0.987953],["2023-12-26",0.88867,0.989197],["2023-12-27",0.892451,0.990305],["2023-12-28",0.89628,0.991372],["2023-12-29",0.894008,0.988709],["2024-01-02",0.892686,0.983977],["2024-01-03",0.885707,0.977134],["2024-01-04",0.886034,0.975798],["2024-01-05",0.883418,0.97501],["2024-01-08",0.881954,0.982886],["2024-01-09",0.878728,0.981271],["2024-01-10",0.880091,0.983928],["2024-01-11",0.875615,0.982795],["2024-01-12",0.874697,0.98134],["2024-01-16",0.875398,0.981444],["2024-01-17",0.87762,0.980175],["2024-01-18",0.878938,0.98453],["2024-01-19",0.880912,0.989632],["2024-01-22",0.881331,0.98988],["2024-01-23",0.880424,0.991483],["2024-01-24",0.87903,0.992223],["2024-01-25",0.875922,0.991067],["2024-01-26",0.876084,0.991348],["2024-01-29",0.872164,0.994016],["2024-01-30",0.873596,0.993299],["2024-01-31",0.868453,0.985763],["2024-02-01",0.862063,0.990481],["2024-02-02",0.868986,0.997329],["2024-02-05",0.87448,0.998698],["2024-02-06",0.87066,0.998325],["2024-02-07",0.874504,1.00335],["2024-02-08",0.872018,1.006191],["2024-02-09",0.872147,1.00932],["2024-02-12",0.870933,1.008634],["2024-02-13",0.872119,1.006153],["2024-02-14",0.872206,1.00922],["2024-02-15",0.869037,1.010312],["2024-02-16",0.867706,1.008941],["2024-02-20",0.863346,1.00415],["2024-02-21",0.86574,1.006127],["2024-02-22",0.866269,1.012844],["2024-02-23",0.863316,1.00964],["2024-02-26",0.861916,1.011941],["2024-02-27",0.860985,1.013043],["2024-02-28",0.858138,1.011257],["2024-02-29",0.85715,1.012851],["2024-03-01",0.857108,1.01678],["2024-03-04",0.851864,1.01377],["2024-03-05",0.845723,1.008846],["2024-03-06",0.848173,1.01069],["2024-03-07",0.850033,1.014641],["2024-03-08",0.848812,1.010945],["2024-03-11",0.849492,1.011934],["2024-03-12",0.843728,1.01523],["2024-03-13",0.848345,1.019005],["2024-03-14",0.848757,1.022518],["2024-03-15",0.850326,1.020741],["2024-03-18",0.850844,1.024227],["2024-03-19",0.849972,1.025751],["2024-03-20",0.851028,1.028065],["2024-03-21",0.849018,1.027035],["2024-03-22",0.845096,1.025188],["2024-03-25",0.847173,1.026964],["2024-03-26",0.84361,1.024296],["2024-03-27",0.84013,1.025634],["2024-03-28",0.844278,1.028166],["2024-04-01",0.848672,1.032603],["2024-04-02",0.858246,1.035463],["2024-04-03",0.862177,1.039236],["2024-04-04",0.861986,1.035333],["2024-04-05",0.865565,1.041796],["2024-04-08",0.866073,1.042924],["2024-04-09",0.863439,1.042993],["2024-04-10",0.87103,1.044882],["2024-04-11",0.87211,1.050207],["2024-04-12",0.869255,1.042914],["2024-04-15",0.87532,1.041788],["2024-04-16",0.874365,1.03998],["2024-04-17",0.871596,1.033227],["2024-04-18",0.872781,1.031171],["2024-04-19",0.877154,1.025508],["2024-04-22",0.86901,1.022676],["2024-04-23",0.866404,1.026229],["2024-04-24",0.865427,1.027971],["2024-04-25",0.869172,1.03079],["2024-04-26",0.864503,1.031429],["2024-04-29",0.860617,1.032478],["2024-04-30",0.85906,1.024547],["2024-05-01",0.860279,1.017804],["2024-05-02",0.858469,1.018692],["2024-05-03",0.856709,1.01965],["2024-05-06",0.853231,1.022753],["2024-05-07",0.852187,1.017511],["2024-05-08",0.853344,1.018845],["2024-05-09",0.849017,1.0186],["2024-05-10",0.850311,1.016738],["2024-05-13",0.848593,1.019167],["2024-05-14",0.848875,1.020225],["2024-05-15",0.849042,1.023737],["2024-05-16",0.848214,1.022805],["2024-05-17",0.845757,1.024666],["2024-05-20",0.846932,1.025495],["2024-05-21",0.848328,1.024528],["2024-05-22",0.846751,1.021405],["2024-05-23",0.844383,1.018768],["2024-05-24",0.845357,1.022409],["2024-05-28",0.846503,1.029281],["2024-05-29",0.846859,1.026266],["2024-05-30",0.842269,1.020851],["2024-05-31",0.839437,1.018291],["2024-06-03",0.84312,1.014712],["2024-06-04",0.843198,1.011377],["2024-06-05",0.842655,1.015548],["2024-06-06",0.843631,1.017031],["2024-06-07",0.83782,1.016805],["2024-06-10",0.835574,1.017085],["2024-06-11",0.837863,1.018078],["2024-06-12",0.840077,1.022268],["2024-06-13",0.841689,1.023242],["2024-06-14",0.843947,1.024239],["2024-06-17",0.84315,1.029827],["2024-06-18",0.842452,1.02943],["2024-06-20",0.835407,1.029782],["2024-06-21",0.838615,1.028417],["2024-06-24",0.832893,1.024785],["2024-06-25",0.83644,1.025964],["2024-06-26",0.837797,1.027859],["2024-06-27",0.836582,1.030257],["2024-06-28",0.835069,1.029693]],"split":[1.075448,1.142505],"dsr":0.192222},"reviews":[{"id":"exp_001","keep":true,"delta":0.002402250779667936,"floor":0.6036,"gain":0.002,"rows":124909,"users":22377,"scores":[[0.6671326321610643,0.5358048805448538,0.601468756352959],[0.6705350761953585,0.5372069380698954,0.603871007132627]]},{"id":"exp_002","keep":false,"delta":-0.0006105369033990726,"floor":0.605871007132627,"gain":0.002,"rows":124909,"users":22377,"scores":[[0.6705350761953585,0.5372069380698954,0.603871007132627],[0.6699810327038805,0.5365399077545753,0.6032604702292279]]}],"sources":{"reports/quant_structured_comparison.md":"4cd61ac6c12c59625df159f3e2ef0cb34f1dfeb2bb37c9a8c1bc7fcbad502b96","reports/quant_coverage_ablation.md":"a9ec8188b83299af2d1d8755570e781447fabe90ff518cb524a5cf3823af1d6f","reports/quant_campaign_summary.json":"e1e3a358f0c0f87306008aae91e23ea00bb570c0fd18f38e3f3c068a19b5dd6c","reports/quant_attribution_2x2.json":"14246f97b74cdae2c90f185675bda9eea7b7389164949ecf48bd8ab28d921053","coordination/experiment_history.jsonl":"e327d0d56115e366e577147ad109d5c5a56c122f76ffd8da76bdecaf399f756c","coordination/inbox/E/exp_001_fresh_44fd36_evaluation_result.md":"6b5d1943ad4118c2e6a1fbb9ac57b110c7e8cb739511f0acf08dc98834865088","coordination/inbox/E/exp_002_evaluation_result.md":"04a0fe2bd66572045a6365f2abea5c5ab150d70a1db74f87a6ca5367108e0f6b"}}</script>
+<script>
+const $ = id => document.getElementById(id);
+const data = JSON.parse($("snapshot").textContent);
+let en = location.hash.endsWith("/en");
+let page = "agent", period = 0, selected = 0, day = data.quant.curve.length - 1;
+const t = (zh, english) => en ? english : zh;
+const signed = (n, digits = 4) => (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n).toFixed(digits);
+const count = n => Number(n).toLocaleString("en-US");
+const pct = n => (n * 100).toFixed(2) + "%";
+const stats = (titles, rows) => `<table><thead><tr>${titles.map(x=>`<th scope="col">${x}</th>`).join("")}</tr></thead>
+  <tbody>${rows.map(row=>`<tr>${row.map(x=>`<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+const choice = (key, labels, current) => `<div class="tabs">${labels.map((l,i) =>
+  `<button data-${key}="${i}" aria-pressed="${i===current}">${l}</button>`).join("")}</div>`;
+const note = (label,value,title,text) => `<aside class="panel focus" aria-live="polite">
+  <div class="eyebrow">${label}</div><div class="big">${value}</div><div class="rule"></div>
+  <h2>${title}</h2><p>${text}</p></aside>`;
+const heading = (key,title,sub) => `<div class="kicker">${key}</div><h1>${title}</h1><p class="intro">${sub}</p>`;
+
+function agentView(){
+  const a = data.agent, values = a.scores[period], delta = values[4];
+  const labels = en ? ["Fixed rules","One-shot","No feedback","Adaptive"] : ["固定规则","一次性规划","逐步无反馈","逐步有反馈"];
+  const colors = ["#8b9caa","#526e8c","#007b65","#d06544"];
+  const periods = [t("全部窗口","All"),"2023 H1","2023 H2","2024 H1"];
+  // Keep the zero line and scale fixed when comparing windows.
+  const observed = a.scores.flatMap(row => row.slice(0,4));
+  const lo = Math.floor(Math.min(...observed)), hi = Math.ceil(Math.max(...observed));
+  const at = x => (x-lo)/(hi-lo)*100;
+  const reliability = a.reliability;
+  const cost = n => count(reliability[2][n]);
+  const saving = (100*(1 - reliability[2][1]/reliability[2][0])).toFixed(1);
+  const effect = delta===0 ? t("两组表现持平","Both searches tied") : delta>0 ?
+    t("此窗口内反馈组略高","A small gain in this window") : t("反馈组得分更低","The adaptive arm scored lower");
+  return heading("01 / Agent evaluation",t("中间反馈能改善策略选择吗？","Does feedback improve strategy selection?"),
+    t("在同一组开发窗口比较四种规划方式。逐步有反馈组可以根据前一轮的内层得分调整策略。",
+      "Four planners share a search budget. Only the adaptive planner can use earlier inner scores to guide its next proposal.")) +
+    `<div class="grid"><section class="panel">
+      <div class="row"><h2>${t("外层净 Sharpe","Outer net Sharpe")}</h2>${choice("period",periods,period)}</div>
+      <div class="chart" style="--zero:${at(0)}%">
+      ${labels.map((name,i) => `<div class="bar"><span>${name}</span>
+        <div class="track" aria-hidden="true" style="background-size:${100/(hi-lo)}% 100%"><i style="--color:${colors[i]};left:${at(Math.min(0,values[i]))}%;width:${Math.abs(values[i])/(hi-lo)*100}%"></i></div>
+        <span class="num">${signed(values[i])}</span></div>`).join("")}
+      <div class="axis">${Array.from({length:hi-lo+1},(_,i)=>`<span style="left:${at(lo+i)}%">${lo+i}</span>`).join("")}</div></div>
+      <p class="meta">${t("每窗先锁定全部候选再评分。相同窗口、种子和实际调用次数的完整配对才计入差值。","Selections are locked before scoring. Pairs must match on window, seed and actual call count.")}</p>
+    </section>
+    ${note(t("反馈效应 · 有反馈减无反馈","Adaptive minus no feedback"),signed(delta,6),effect,
+      period===0 ? t("6 对搜索跨越 3 个开发期窗口。加入反馈和动作约束后，平均净 Sharpe 下降，模型多消耗 33.8% 的 token。","Six pairs span three development windows. Feedback plus action constraints lowered mean net Sharpe and used 33.8% more tokens.") :
+      t("本窗有 2 个配对。两个种子共享同一段行情，不能视为两个独立的市场样本。","Two matched pairs share the same market path. The seeds do not create independent market samples."))}
+    </div>
+    <div class="lower"><section class="panel">
+      <h2>${t("结构化提案与去重","Constrained proposals & deduplication")}</h2>
+      ${stats([t("流程指标","Reliability"),t("改造前","Before"),t("改造后","After")],[
+        [t("完整配对","Matched pairs"),...reliability[0]],[t("完成搜索","Completed searches"),...reliability[1]],["Tokens",cost(0),cost(1)]])}
+      <p class="meta">${t("第三至第四周，同预算下总 token 减少","From week 3 to week 4, total tokens fell")} ${saving}%${t("。"," under the same budget. This measures reliability.")}</p>
+    </section><section class="panel">
+      <h2>${t("单项消融 · 全部窗口","One mechanism off at a time")}</h2>
+      ${stats([t("关闭机制","Disabled"),t("完成","Done"),t("配对","Pairs"),t("开启减关闭","On − off")],
+        a.ablations.map(([done,pairs,score],i)=>[[t("结构化解码","Decoder"),t("因子集合去重","Deduplication"),t("反馈与约束","Feedback policy")][i],done,pairs,
+          score===null ? t("无法估计","N/A") : signed(score,6)]))}
+      <p class="meta">${t("第五周，关闭单项机制，其他机制保持开启。没有完整配对时不估算净 Sharpe 差值。","Week 5 holds the other mechanisms fixed. Without a complete pair, the Sharpe effect is unknown.")}</p>
+    </section></div>
+    <section class="panel" style="margin-top:18px"><h2>${t("四组主实验的总成本","Primary search costs across all windows")}</h2>
+    ${stats([t("规划组","Planner"),t("模型调用","Calls"),"Tokens"],labels.map((name,i)=>[name,a.calls[i],count(a.tokens[i])]))}
+    <p class="meta">${t("Qwen2.5-3B-Instruct 4-bit · 3 个半年窗口 · 每窗 2 个种子 · 规则每窗一次 · 共 21 次搜索，不含附加消融。","Qwen2.5-3B-Instruct 4-bit · Three half-year windows, two seeds, one fixed run per window. The 21 searches exclude extra controls.")}</p></section>`;
+}
+function quantView(){
+  const q = data.quant, all = q.curve, total = q.grid[3][0]-q.grid[0][0];
+  const X = i => 49+i*661/(all.length-1), Y = y => 12 + (1.1-y)*650;
+  const line = k => all.map((v,i)=>X(i).toFixed(1)+","+Y(v[k]).toFixed(2)).join(" ");
+  const share = q.split[0]/total;
+  return heading("02 / Quant research",t("净 Sharpe 为何改善？","What drove the net Sharpe gain?"),
+    t("将信号和组合控制分别替换，在相同的 25 只 ETF 上做 2×2 归因。三折滚动验证延续持仓，按 T+1 执行并计入单边 10 bps 成本。",
+      "Swap the signal and portfolio controls independently on 25 ETFs. Three walk-forward folds carry positions across boundaries, with T+1 execution and 10 bps one-way costs.")) +
+    `<div class="grid"><section class="panel">
+    <div class="row"><h2>${t("策略净值","Portfolio NAV")}</h2><span class="meta">2023.01 – 2024.06</span></div>
+    <figure><svg class="trend" viewBox="0 0 720 243" role="img" aria-label="${t("动量基线和四因子岭回归策略净值","Momentum and ridge portfolio NAV")}">
+      ${[.8,.9,1,1.1].map(y=>`<text x="0" y="${Y(y)+5}" fill="#536971" font-size="15">${y.toFixed(2)}</text>
+        <path d="M49 ${Y(y)} H710" stroke="${y===1?'#9baca8':'#dde7e2'}" stroke-dasharray="${y===1?'5 4':'0'}"/>`).join("")}
+      ${[0,125,249,all.length-1].map((i,j)=>`<text x="${X(i)}" y="237" text-anchor="${j===0?'start':j===3?'end':'middle'}" fill="#536971" font-size="14">${all[i][0].slice(0,7)}</text>`).join("")}
+      <polyline points="${line(1)}" stroke="#324f71" stroke-width="2.2" stroke-linejoin="round" fill="none"/>
+      <polyline points="${line(2)}" stroke="#006c59" stroke-width="2.6" stroke-linejoin="round" fill="none"/>
+      <g id="pointer"></g>
+    </svg></figure>
+    <input type="range" min="0" max="${all.length-1}" value="${day}" id="date" aria-label="${t("选择交易日","Choose a trading day")}">
+    <div class="legend"><span><i class="dot"></i>${t("动量","Momentum")} <b id="mom"></b></span>
+      <span><i class="dot best"></i>${t("岭回归组合","Ridge portfolio")} <b id="ridge"></b></span><output id="readout" for="date"></output></div>
+    </section>
+    ${note(t("规则策略 · 净 Sharpe 变化","Rule study · Net Sharpe change"),signed(total,4),
+      t("组合控制贡献略高","Portfolio controls contributed more"),
+      t("开发期净 Sharpe 从 ","Development net Sharpe moved from ")+signed(q.grid[0][0])+t(" 变为 "," to ")+signed(q.grid[3][0])+
+      t("。调整多重试验后的 DSR 为 ",". The deflated Sharpe ratio was ")+q.dsr.toFixed(3)+t("。结果仅适用于本次历史验证。",". This is historical validation only."))}
+    </div>
+    <div class="lower"><section class="panel"><h2>${t("Shapley 归因","Shapley attribution")}</h2>
+      <div class="ratio"><span style="width:${share*100}%">${pct(share)}</span><span style="flex:1">${pct(1-share)}</span></div>
+      <div class="split"><span><i class="dot best"></i>${t("预测信号","Signal")}</span><b class="num">${signed(q.split[0],6)}</b></div>
+      <div class="split"><span><i class="dot"></i>${t("组合控制","Portfolio")}</span><b class="num">${signed(q.split[1],6)}</b></div>
+      <p class="meta" style="margin-top:15px">${t("对两种替换顺序的边际增益取平均。交互项已平分给两项贡献。","Average the marginal gains in both replacement orders. Each component gets half the interaction.")}</p>
+    </section><section class="panel"><h2>${t("信号 × 组合控制","Signal × portfolio controls")}</h2>
+    ${stats([t("策略","Strategy"),"Sharpe",t("最大回撤","Max DD"),t("日换手","Turnover")],q.grid.map((r,i)=>[
+      [t("动量 · 等权","Momentum · Equal"),t("动量 · 控制","Momentum · Managed"),t("岭回归 · 等权","Ridge · Equal"),t("岭回归 · 控制","Ridge · Managed")][i],signed(r[0],3),pct(r[2]),pct(r[3])]))}
+      <p class="meta">${t("组合控制采用逆波动率加权、EMA 平滑和调仓缓冲。前视偏差对照 qexp_003 已在评分前被拦截。","Managed portfolios use inverse volatility, EMA smoothing and a trading buffer. The look-ahead control qexp_003 was blocked before scoring.")}</p>
+    </section></div>`;
+}
+
+function setupCurve(){
+  const slider=$("date"), chart=document.querySelector(".trend"), curve=data.quant.curve;
+  function inspect(i){
+    day=i;
+    const [date,m,r]=curve[i], x=49+i*661/(curve.length-1);
+    slider.value=i;
+    slider.setAttribute("aria-valuetext",date);
+    $("readout").textContent=date;
+    $("mom").textContent=m.toFixed(4);
+    $("ridge").textContent=r.toFixed(4);
+    $("pointer").innerHTML=`<path d="M${x} 12 V207" stroke="#77898b" stroke-dasharray="4 3"/>`+
+      [m,r].map((v,j)=>`<circle cx="${x}" cy="${12+(1.1-v)*650}" r="4" stroke="white" stroke-width="1.5" fill="${j?'#006c59':'#324f71'}"/>`).join("");
+  }
+  slider.oninput=()=>inspect(Number(slider.value));
+  chart.onpointermove=chart.onpointerdown=event=>{
+    const box=chart.getBoundingClientRect();
+    const f=((event.clientX-box.left)*720/box.width-49)/661;
+    inspect(Math.round(Math.max(0,Math.min(1,f))*(curve.length-1)));
+  };
+  inspect(day);
+}
+
+function rankingView(){
+  const r=data.reviews[selected];
+  const steps=[
+    [t("提出假设","Plan"),t("A 固定实验变量和门槛，C 与 D 分别负责数据和模型。","A freezes the scope. C and D handle data and modeling.")],
+    [t("执行与冻结","Execute"),t("B 校验代码与配置，运行实验，冻结预测文件及哈希。","B checks code and config, runs the job and hashes predictions.")],
+    [t("独立评估","Evaluate"),t("E 对冻结的预测文件评分，记录验证集指标。","E independently evaluates frozen predictions on validation rows.")],
+    [t("记录决策","Record"),t("A 复核结果，将保留或拒绝的理由写入实验历史。","A reviews the outcome and records the decision in history.")]
+  ];
+  const reason = r.keep ? t("同一用户内配对的 BPR 替代了逐点 BCE。候选同时超过绝对分数线与最小增益门槛。","Same-user BPR replaced pointwise BCE. Both the score floor and gain threshold were cleared.") :
+    t("将每个正样本的负样本数从 1 增至 2 后，两项验证指标均下降。继续保留 exp_001。","Increasing negatives per positive from one to two lowered both metrics. The previous winner stands.");
+  const verdict = ok=>ok?t("通过","Pass"):t("未通过","Fail");
+  return heading("03 / Ranking review",t("一次保留，一次拒绝","One improvement, one rejection"),
+    t("V2 复核了 V1 留存的两次推荐排序实验。使用同一份 KuaiRand 验证集，沿着实验配置、独立评估和门槛还原决策。",
+      "V2 replays two V1 experiments on the same KuaiRand validation set, linking the approved configuration, independent metrics and decision thresholds."))+
+    `<div class="grid"><section class="panel">
+      <div class="row"><h2>${t("用户内排序","Within-user ranking")}</h2>${choice("review",data.reviews.map(x=>x.id),selected)}</div>
+      ${stats([t("验证指标","Metric"),t("基线","Baseline"),t("候选","Candidate"),t("变化","Delta")],
+        ["GAUC","nDCG@5",t("主分数","Primary")].map((k,i)=>[k,r.scores[0][i].toFixed(6),r.scores[1][i].toFixed(6),signed(r.scores[1][i]-r.scores[0][i],6)]))}
+      <p class="meta">${t("主分数为两项指标的算术平均值。","Primary is the arithmetic mean of both metrics.")} ${count(r.rows)} ${t("条记录","rows")} · ${count(r.users)} ${t("位用户","users")}</p>
+    </section>
+    ${note(t("验证集 · 主分数变化","Validation · primary delta"),signed(r.delta,6),
+      r.keep?t("保留 exp_001","Keep exp_001"):t("拒绝 exp_002","Reject exp_002"),reason)}
+    </div>
+    <section class="panel" style="margin-top:18px"><h2>${t("两道晋级门槛","Two promotion criteria")}</h2>
+      ${stats([t("条件","Check"),t("严格大于","Must exceed"),t("实测","Observed"),t("结果","Outcome")],
+          [[t("候选分数","Score"),r.floor,r.scores[1][2]],[t("相对基线增益","Gain"),r.gain,r.delta]].map(([name,floor,v])=>
+           [name,floor.toFixed(6),v.toFixed(6),`<span class="${v>floor?'good':'bad'}">${verdict(v>floor)}</span>`]))}
+      <p class="meta">${t("按原始精度校验，界面保留六位小数。切换实验可以对照两次决策。","Checks use unrounded values. Switch experiments to compare decisions.")}</p>
+    </section>
+    <section class="panel steps">${steps.map(([name,p],i)=>`<div><small>0${i+1}</small><strong>${name}</strong><p class="meta">${p}</p></div>`).join("")}</section>`;
+}
+
+function render(){
+  const labels={agent:t("Agent 评测","Agent evaluation"),quant:t("量化归因","Quant attribution"),review:t("推荐复核","Ranking review")};
+  const key=location.hash.slice(1).split("/")[0];
+  page=Object.hasOwn(labels,key)?key:"agent";
+  document.documentElement.lang=en?"en":"zh-CN";
+  document.title="BOB-Agent V2 · "+labels[page];
+  document.querySelector("nav").innerHTML=Object.keys(labels).map(k=>`<a href="#${k}${en?'/en':''}" ${page===k?'aria-current="page"':''}>${labels[k]}</a>`).join("");
+  $("lang").textContent=t("EN","中文");
+  $("lang").setAttribute("aria-label",t("Switch to English","切换为中文"));
+  $("open").textContent=t("证据索引","Sources");
+  $("title").textContent=t("证据索引","Evidence index");
+  $("close").textContent=t("关闭","Close");
+  $("explain").textContent=t("以下为仓库内的相对路径与源文件 SHA-256。页面仅展示已记录的开发期结果。","Repository paths and source file SHA-256 digests. This view replays recorded development results.");
+  $("digest").replaceChildren();
+  for(const [path,hash] of Object.entries(data.sources)){
+    const item=document.createElement("article"),code=document.createElement("code");
+    item.textContent=path;
+    code.textContent=hash;
+    item.append(code);
+    $("digest").append(item);
+  }
+  $("scope").textContent=t("只读回放  /  仅开发与验证数据  /  官方测试集锁定","Read-only replay  /  Development & validation only  /  Holdout locked");
+  $("sources").textContent=t("查看来源与哈希 ↗","Inspect source hashes ↗");
+  $("view").innerHTML=({agent:agentView,quant:quantView,review:rankingView})[page]();
+  if(page==="quant") setupCurve();
+}
+$("view").onclick=e=>{
+  const btn=e.target.closest("button");
+  if(!btn) return;
+  if(btn.hasAttribute("data-period"))period=Number(btn.dataset.period);
+  if(btn.hasAttribute("data-review"))selected=Number(btn.dataset.review);
+  render();
+  document.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+};
+$("open").onclick=$("sources").onclick=()=>document.querySelector("dialog").showModal();
+$("close").onclick=()=>document.querySelector("dialog").close();
+$("lang").onclick=()=>{location.hash=page+(en?"":"/en");};
+window.onhashchange=()=>{en=location.hash.endsWith("/en");render();};
+render();
+</script>
+</body>
+</html>
